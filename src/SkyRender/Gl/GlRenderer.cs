@@ -124,6 +124,11 @@ public class GlRenderer : IDisposable
 
     private readonly List<GlMesh> _meshes = new();
 
+    // Shared VAO/VBO/IBO for plain meshes (GlGeometryPool): one bind per pass
+    // instead of one per mesh. Created in Initialize; plain meshes are adopted
+    // into it at AddMesh time. Null before Initialize.
+    private GlGeometryPool? _geometryPool;
+
     // Scratch list for the alpha-blend pass: the blended subset of _meshes —
     // non-decals sorted back-to-front each frame, then decals in NIF block
     // order. Reused to avoid per-frame allocation.
@@ -174,6 +179,30 @@ public class GlRenderer : IDisposable
     }
 
     private void BindTexture2D(int unit, int texture) => BindTexture(unit, TextureTarget.Texture2D, texture);
+
+    // Currently bound VAO, tracked so a run of pooled meshes costs one bind per
+    // pass instead of one per mesh. Reset at the top of Render(); GlMesh and the
+    // geometry pool bind VAOs directly outside the tracked region (frame-start
+    // partition updates, adoption), which the reset covers.
+    private int _currentVao = -1;
+
+    private void BindVao(int vao)
+    {
+        if (_currentVao == vao) return;
+        GL.BindVertexArray(vao);
+        _currentVao = vao;
+    }
+
+    private void BindMeshVao(GlMesh mesh)
+    {
+        if (mesh.IsPooled) BindVao(_geometryPool!.Vao);
+        else BindVao(mesh.Vao);
+    }
+
+    /// <summary>The element-buffer offset a mesh draws at: pooled meshes sit at their
+    /// range in the shared IBO (indices rebased at allocation), private meshes at 0.</summary>
+    private static IntPtr IndexPointer(GlMesh mesh) =>
+        mesh.IsPooled ? (IntPtr)(mesh.IndexOffset * sizeof(int)) : IntPtr.Zero;
 
     /// <summary>Drops the per-unit bind cache after code outside the draw loops has
     /// created and bound textures (FBO setup, LOD cell upload) — those binds bypass
@@ -541,7 +570,7 @@ public class GlRenderer : IDisposable
         // uniform defaults to 0, so every caller must push it or draw invisible.
         _debugShader.SetFloat("u_alpha", 1f);
 
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
         state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), GL.IsEnabled(EnableCap.CullFace));
@@ -556,7 +585,7 @@ public class GlRenderer : IDisposable
     {
         if (state.DepthWasEnabled) GL.Enable(EnableCap.DepthTest);
         if (!state.CullWasEnabled) GL.Disable(EnableCap.CullFace);
-        GL.BindVertexArray(0);
+        BindVao(0);
     }
 
     /// <summary>Switches the surface pass between lit and flat shading.</summary>
@@ -714,8 +743,8 @@ public class GlRenderer : IDisposable
         else { GL.Enable(EnableCap.CullFace); GL.CullFace(CullFaceMode.Back); }
         BeginClipPass(shader);
 
-        GL.BindVertexArray(mesh.Vao);
-        GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount, DrawElementsType.UnsignedInt, 0);
+        BindMeshVao(mesh);
+        GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount, DrawElementsType.UnsignedInt, IndexPointer(mesh));
 
         EndClipPass();
         GL.Disable(EnableCap.PolygonOffsetFill);
@@ -726,7 +755,7 @@ public class GlRenderer : IDisposable
 
         // Hand the overlay passes back their shader and buffers.
         _debugShader?.Use();
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
         return true;
     }
@@ -776,7 +805,7 @@ public class GlRenderer : IDisposable
         _vertexColorShader.Use();
         _vertexColorShader.SetMatrix4("u_view", ref view);
         _vertexColorShader.SetMatrix4("u_projection", ref projection);
-        GL.BindVertexArray(_vertexColorVao);
+        BindVao(_vertexColorVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _vertexColorVbo);
         GL.BufferData(BufferTarget.ArrayBuffer, floats * sizeof(float), buf, BufferUsageHint.DynamicDraw);
         GL.DrawArrays(PrimitiveType.Triangles, 0, floats / 9);
@@ -845,7 +874,7 @@ public class GlRenderer : IDisposable
         _debugShader.SetFloat("u_shaded", 0f);
         _debugShader.SetFloat("u_alpha", 1f);
 
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
         state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), cullWasEnabled: false);
@@ -862,7 +891,7 @@ public class GlRenderer : IDisposable
     {
         if (_wideLinesSupported) GL.LineWidth(1.0f);
         if (state.DepthWasEnabled) GL.Enable(EnableCap.DepthTest);
-        GL.BindVertexArray(0);
+        BindVao(0);
     }
 
     /// <summary>Draws each segment <paramref name="widthPixels"/> wide. Line pass only.
@@ -1211,6 +1240,10 @@ public class GlRenderer : IDisposable
     {
         if (_initialized) return;
 
+        GlCapabilities.Refresh();
+        _geometryPool = new GlGeometryPool();
+        _currentVao = -1;
+
         // SHADER EDITING WARNING: basic.vert/basic.frag must be pure ASCII,
         // even inside comments. Non-ASCII bytes (em-dash —, curly quotes “ ”,
         // ellipsis …, NBSP, etc.) make the GLSL compiler emit a misleading
@@ -1383,7 +1416,7 @@ public class GlRenderer : IDisposable
 
         _debugVao = GL.GenVertexArray();
         _debugVbo = GL.GenBuffer();
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
         // Vertex layout: position(3) + normal(3) = 6 floats per vertex.
         int stride = 6 * sizeof(float);
@@ -1391,7 +1424,7 @@ public class GlRenderer : IDisposable
         GL.EnableVertexAttribArray(0);
         GL.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, 3 * sizeof(float));
         GL.EnableVertexAttribArray(1);
-        GL.BindVertexArray(0);
+        BindVao(0);
 
         // Wide-line capability probe. A forward-compatible core context (the offscreen renderer's
         // GameWindow) rejects glLineWidth > 1 with GL_INVALID_VALUE and keeps drawing 1 px lines, so
@@ -1406,7 +1439,7 @@ public class GlRenderer : IDisposable
         // though vertexcolor_unlit.frag is unlit, so a later lit variant needs no re-plumbing.
         _vertexColorVao = GL.GenVertexArray();
         _vertexColorVbo = GL.GenBuffer();
-        GL.BindVertexArray(_vertexColorVao);
+        BindVao(_vertexColorVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _vertexColorVbo);
         int vertexColorStride = 9 * sizeof(float);
         GL.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, vertexColorStride, 0);
@@ -1415,7 +1448,7 @@ public class GlRenderer : IDisposable
         GL.EnableVertexAttribArray(1);
         GL.VertexAttribPointer(2, 3, VertexAttribPointerType.Float, false, vertexColorStride, 6 * sizeof(float));
         GL.EnableVertexAttribArray(2);
-        GL.BindVertexArray(0);
+        BindVao(0);
 
         // Fullscreen-quad VAO for post-process passes (SSAO etc.). The
         // fullscreen.vert generates positions from gl_VertexID alone, so
@@ -1435,6 +1468,7 @@ public class GlRenderer : IDisposable
         lock (_lodCellsLock) _lodCellsDirty = true;   // (re)upload the current set on this context
 
         _initialized = true;
+        _currentVao = -1;
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -1550,6 +1584,11 @@ public class GlRenderer : IDisposable
     /// state the shadow signature cannot see, and for parity testing.</summary>
     public bool AlwaysRenderShadows { get; set; }
 
+    /// <summary>Frustum-culls the main passes and the depth prepass against the camera
+    /// (Phase 1). Off restores the submit-everything path — the fallback for hosts that
+    /// mutate mesh state the bounds cannot see, and for isolating culling artifacts.</summary>
+    public bool EnableFrustumCulling { get; set; } = true;
+
     // Shadow-map dirty tracking: a hash over everything the shadow depth passes
     // read (lights, mesh set, per-mesh transforms and caster-relevant state,
     // ModelScale, clip plane). When it matches the previous frame the depth maps
@@ -1563,6 +1602,20 @@ public class GlRenderer : IDisposable
     {
         _meshes.Add(mesh);
         _meshListVersion++;
+        AdoptIntoPool(mesh);
+    }
+
+    /// <summary>Moves a plain mesh's buffers into the shared geometry pool: one VAO
+    /// bind per pass instead of one per mesh, and thousands of buffer objects become
+    /// ranges in two shared ones. Meshes with extra per-mesh attribute streams
+    /// (terrain layer weights, LOD cells, grass instances) keep their own VAO — their
+    /// streams are uploaded before the mesh reaches the renderer, so adoption here
+    /// never races them. The one-time readback is paid at scene install.</summary>
+    private void AdoptIntoPool(GlMesh mesh)
+    {
+        if (_geometryPool == null || mesh.IsDisposed || mesh.IsPooled) return;
+        if (mesh.LayerWeightVbo != 0 || mesh.InstanceVbo != 0 || mesh.LodCellVbo != 0) return;
+        mesh.AdoptIntoPool(_geometryPool);
     }
 
     public void RemoveMesh(GlMesh mesh)
@@ -1580,6 +1633,13 @@ public class GlRenderer : IDisposable
     }
 
     public IReadOnlyList<GlMesh> Meshes => _meshes;
+
+    /// <summary>The shared geometry pool plain meshes upload into (null before
+    /// <see cref="Initialize"/>). Pass it to <see cref="GlMeshFactory.Create"/> so meshes
+    /// upload straight into the pool — no private buffers and no adoption readback at
+    /// AddMesh time. Meshes that will gain terrain layer weights, LOD cells or grass
+    /// instances must not use it.</summary>
+    public GlGeometryPool? GeometryPool => _geometryPool;
 
     /// <summary>Optional diagnostic sink for one-shot GL-state dumps emitted at
     /// the top of <see cref="Render"/>. Hosts wire this to their per-render
@@ -1620,6 +1680,7 @@ public class GlRenderer : IDisposable
         CulledMain = 0;
         CulledShadow = 0;
         InvalidateTextureBindCache();
+        _currentVao = -1;
         (_renderStopwatch ??= new System.Diagnostics.Stopwatch()).Restart();
 
         // Host partition hiding (GlMesh.HiddenPartitionSlots) is applied here, on the GL thread,
@@ -2082,6 +2143,8 @@ public class GlRenderer : IDisposable
         if (ShowKeyLightVisualization)
             DrawDirectionalLightArrows(camera, ref view, ref projection);
 
+        // Leave no mesh VAO bound for the host (the pre-pool contract).
+        BindVao(0);
         LastRenderCpuMs = _renderStopwatch!.Elapsed.TotalMilliseconds;
         EmitCullingDiagnostic();
     }
@@ -2134,7 +2197,7 @@ public class GlRenderer : IDisposable
         _debugShader.SetVector3("u_color",
             ClipPlaneVisualColor.X, ClipPlaneVisualColor.Y, ClipPlaneVisualColor.Z);
 
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
         bool depthWasEnabled = GL.IsEnabled(EnableCap.DepthTest);
@@ -2191,7 +2254,7 @@ public class GlRenderer : IDisposable
         if (depthWasEnabled) GL.Enable(EnableCap.DepthTest); else GL.Disable(EnableCap.DepthTest);
         if (cullWasEnabled) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
         if (blendWasEnabled) GL.Enable(EnableCap.Blend); else GL.Disable(EnableCap.Blend);
-        GL.BindVertexArray(0);
+        BindVao(0);
 
         // Uploads one world-space segment through the already-bound debug VAO/VBO,
         // reusing the head of the quad scratch buffer to stay allocation-free.
@@ -2532,14 +2595,14 @@ public class GlRenderer : IDisposable
 
             ApplyMeshModel(_shadowShader!, mesh, model);
             SetLodCutUniforms(_shadowShader!, mesh);
-            GL.BindVertexArray(mesh.Vao);
+            BindMeshVao(mesh);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
-                DrawElementsType.UnsignedInt, 0);
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
             if (candidates != null) DrawCallsShadowPoint++;
             else DrawCallsShadowSun++;
         }
 
-        GL.BindVertexArray(0);
+        BindVao(0);
         EndClipPass();
         GL.CullFace(CullFaceMode.Back);
     }
@@ -2699,7 +2762,7 @@ public class GlRenderer : IDisposable
         GL.Disable(EnableCap.CullFace);
         GL.Disable(EnableCap.FramebufferSrgb);
         GL.DepthMask(false);
-        GL.BindVertexArray(_ssaoFullscreenVao);
+        BindVao(_ssaoFullscreenVao);
 
         GL.BindFramebuffer(FramebufferTarget.Framebuffer, _skyFbo);
         GL.Viewport(0, 0, width, height);
@@ -2733,7 +2796,7 @@ public class GlRenderer : IDisposable
         }
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
 
-        GL.BindVertexArray(0);
+        BindVao(0);
         GL.DepthMask(true);
         if (depthWas) GL.Enable(EnableCap.DepthTest);
         if (cullWas) GL.Enable(EnableCap.CullFace);
@@ -2819,7 +2882,7 @@ public class GlRenderer : IDisposable
             _skyCardVbo = GL.GenBuffer();
             _skyCardEbo = GL.GenBuffer();
         }
-        GL.BindVertexArray(_skyCardVao);
+        BindVao(_skyCardVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _skyCardVbo);
         GL.BufferData(BufferTarget.ArrayBuffer, vertices.Count * sizeof(float), vertices.ToArray(), BufferUsageHint.StaticDraw);
         GL.BindBuffer(BufferTarget.ElementArrayBuffer, _skyCardEbo);
@@ -2831,7 +2894,7 @@ public class GlRenderer : IDisposable
         GL.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, stride, 3 * sizeof(float));
         GL.EnableVertexAttribArray(2);
         GL.VertexAttribPointer(2, 1, VertexAttribPointerType.Float, false, stride, 5 * sizeof(float));
-        GL.BindVertexArray(0);
+        BindVao(0);
         _skyCardSource = cards;
         _skyCardRanges = ranges;
         return true;
@@ -2867,7 +2930,7 @@ public class GlRenderer : IDisposable
                     s.SetMatrix4("u_view", ref view);
                     s.SetMatrix4("u_projection", ref projection);
                     s.SetInt("u_cloud", 0);
-                    GL.BindVertexArray(_skyCardVao);
+                    BindVao(_skyCardVao);
                     current = s;
                 }
                 GL.BindTexture(TextureTarget.Texture2D, tex);
@@ -2886,7 +2949,7 @@ public class GlRenderer : IDisposable
                     w.SetVector2("u_projScale", 1f / projection.M11, 1f / projection.M22);
                     w.SetInt("u_cloud", 0);
                     w.SetFloat("u_cloudHorizonFade", MathF.Sin(MathHelper.DegreesToRadians(Math.Clamp(sky.CloudHorizonFadeDegrees, 0.01f, 90f))));
-                    GL.BindVertexArray(_ssaoFullscreenVao);
+                    BindVao(_ssaoFullscreenVao);
                     current = w;
                 }
                 GL.BindTexture(TextureTarget.Texture2D, tex);
@@ -2898,7 +2961,7 @@ public class GlRenderer : IDisposable
             }
         }
         // DrawSky's composite draws with the fullscreen triangle next.
-        GL.BindVertexArray(_ssaoFullscreenVao);
+        BindVao(_ssaoFullscreenVao);
         GL.Disable(EnableCap.Blend);
     }
 
@@ -3013,7 +3076,7 @@ public class GlRenderer : IDisposable
             ClearBufferMask.ColorBufferBit, BlitFramebufferFilter.Nearest);
 
         _bloomShader.Use();
-        GL.BindVertexArray(_ssaoFullscreenVao);
+        BindVao(_ssaoFullscreenVao);
         GL.ActiveTexture(TextureUnit.Texture0);
 
         // 2) Bright-pass: scene -> A.
@@ -3055,7 +3118,7 @@ public class GlRenderer : IDisposable
         // Restore state for the overlay draws that follow (matches the
         // post-alpha-blend state in Render(): depth on, blend off, depth-write
         // on, and sRGB encoding back on since tone-mapping is enabled here).
-        GL.BindVertexArray(0);
+        BindVao(0);
         BindTexture2D(0, 0);
         GL.Disable(EnableCap.Blend);
         GL.Enable(EnableCap.DepthTest);
@@ -3266,12 +3329,12 @@ public class GlRenderer : IDisposable
 
             ApplyMeshModel(_depthOnlyShader!, mesh, model);
             SetLodCutUniforms(_depthOnlyShader!, mesh);
-            GL.BindVertexArray(mesh.Vao);
+            BindMeshVao(mesh);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
-                DrawElementsType.UnsignedInt, 0);
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
             DrawCallsDepthPrepass++;
         }
-        GL.BindVertexArray(0);
+        BindVao(0);
         // Must be cleared before ComputeSsao / BlurSsao, whose full-screen quad
         // shaders never write gl_ClipDistance[0].
         EndClipPass();
@@ -3324,9 +3387,9 @@ public class GlRenderer : IDisposable
         _ssaoShader.SetFloat("u_thickness", SsaoThickness);
 
         GL.Disable(EnableCap.DepthTest);
-        GL.BindVertexArray(_ssaoFullscreenVao);
+        BindVao(_ssaoFullscreenVao);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
-        GL.BindVertexArray(0);
+        BindVao(0);
         GL.Enable(EnableCap.DepthTest);
     }
 
@@ -3357,9 +3420,9 @@ public class GlRenderer : IDisposable
         BindTexture2D(0, _ssaoTex);
 
         GL.Disable(EnableCap.DepthTest);
-        GL.BindVertexArray(_ssaoFullscreenVao);
+        BindVao(_ssaoFullscreenVao);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
-        GL.BindVertexArray(0);
+        BindVao(0);
         GL.Enable(EnableCap.DepthTest);
     }
 
@@ -3437,12 +3500,12 @@ public class GlRenderer : IDisposable
             }
 
             ApplyMeshModel(_wireframeShader!, mesh, model);
-            GL.BindVertexArray(mesh.Vao);
+            BindMeshVao(mesh);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
-                DrawElementsType.UnsignedInt, 0);
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
         }
 
-        GL.BindVertexArray(0);
+        BindVao(0);
         EndClipPass();
         GL.PolygonMode(MaterialFace.FrontAndBack, PolygonMode.Fill);
         GL.Disable(EnableCap.PolygonOffsetLine);
@@ -3519,7 +3582,7 @@ public class GlRenderer : IDisposable
         // uniform defaults to 0, so every caller must push it or draw invisible.
         _debugShader.SetFloat("u_alpha", 1f);
 
-        GL.BindVertexArray(_debugVao);
+        BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
         bool depthWasEnabled = GL.IsEnabled(EnableCap.DepthTest);
@@ -3594,7 +3657,7 @@ public class GlRenderer : IDisposable
         _debugShader.SetFloat("u_shaded", 0f);
         if (depthWasEnabled) GL.Enable(EnableCap.DepthTest);
         if (!cullWasEnabled) GL.Disable(EnableCap.CullFace);
-        GL.BindVertexArray(0);
+        BindVao(0);
     }
 
     /// <summary>
@@ -3827,10 +3890,11 @@ public class GlRenderer : IDisposable
     {
         _visibleMain.Clear();
         _visibleSorted.Clear();
+        bool cull = EnableFrustumCulling;
         foreach (var mesh in _meshes)
         {
             if (!mesh.ShouldRender) continue;
-            if (!IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
+            if (cull && !IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
             _visibleMain.Add(mesh);
         }
         _visibleSorted.AddRange(_visibleMain);
@@ -3840,6 +3904,7 @@ public class GlRenderer : IDisposable
 
     private bool IsMeshInFrustum(GlMesh mesh, Vector4[] frustum)
     {
+        if (!EnableFrustumCulling) return true;
         if (mesh.IsGrass) return true;
         if (mesh.CpuPositions is not { Length: > 0 }) return true;
         var (center, radius) = WorldBoundingSphere(mesh, _frameModel);
@@ -4217,23 +4282,24 @@ public class GlRenderer : IDisposable
         // Draw
         ApplyMeshModel(_shader!, mesh, _frameModel);
         SetLodCutUniforms(_shader!, mesh);
-        GL.BindVertexArray(mesh.Vao);
+        BindMeshVao(mesh);
         if (mesh.IsGrass && mesh.InstanceVbo != 0)
         {
             if (mesh.InstanceCount > 0)
             {
                 GL.DrawElementsInstanced(PrimitiveType.Triangles, mesh.IndexCount,
-                    DrawElementsType.UnsignedInt, IntPtr.Zero, mesh.InstanceCount);
+                    DrawElementsType.UnsignedInt, IndexPointer(mesh), mesh.InstanceCount);
                 DrawCallsMain++;
             }
         }
         else
         {
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
-                DrawElementsType.UnsignedInt, 0);
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
             DrawCallsMain++;
         }
-        GL.BindVertexArray(0);
+        // No per-draw VAO unbind: the next mesh reuses the bound VAO (one bind per
+        // pass for pooled meshes), and Render() unbinds once at the end.
 
         // Restore culling default
         if (mesh.IsDoubleSided)
@@ -4445,6 +4511,9 @@ public class GlRenderer : IDisposable
             // The mesh list is gone; reset the shadow dirty tracker with it (the
             // disposal symmetry test requires every _-prefixed int field named here).
             _meshListVersion = 0;
+            _geometryPool?.Dispose();
+            _geometryPool = null;
+            _currentVao = -1;
             _shader?.Dispose();
             _debugShader?.Dispose();
             _vertexColorShader?.Dispose();
@@ -4573,6 +4642,11 @@ public class GlRenderer : IDisposable
         // Not a GL handle, but the mesh set is gone: the next frame must re-render
         // shadows from scratch, and the disposal symmetry test tracks this field too.
         _meshListVersion = 0;
+        // The pool's buffers died with the context: drop the handles without GL
+        // calls. Host-held pooled meshes freeing their ranges afterwards no-op.
+        _geometryPool?.Reset();
+        _geometryPool = null;
+        _currentVao = -1;
         // Created once in Initialize() and deleted in Dispose(). It was missing here, so after a
         // context death the field kept a stale texture name: a later Dispose would then issue
         // GL.DeleteTexture on it in the NEW context, destroying whatever texture had been handed

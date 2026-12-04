@@ -134,6 +134,8 @@ public class CullingParityTests
     // 18 floats per vertex: pos(3) + normal(3) + uv(2) + color(4) + tangent(3) + bitangent(3).
     private static float[] V(float x, float y) => [x, y, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0];
 
+    private static byte[] Px(byte[] img, int x, int y) => img[((y * Size + x) * 4)..((y * Size + x) * 4 + 3)];
+
     private static void UploadQuad(GlMesh mesh)
     {
         mesh.Upload([.. V(-1, -1), .. V(1, -1), .. V(1, 1), .. V(-1, 1)], [0, 1, 2, 0, 2, 3]);
@@ -182,6 +184,48 @@ public class CullingParityTests
             rig.Renderer.DrawCallsMain.Should().Be(0, "nothing visible remains");
             int centre = ((Size / 2) * Size + Size / 2) * 4;
             empty[centre].Should().NotBe(withHidden[centre], "the centre pixel changes once the quad is gone");
+        });
+    }
+
+    [Fact]
+    public void Two_pooled_meshes_draw_with_rebased_indices()
+    {
+        // Regression: the pool originally rebased a mesh's indices by its FLOAT
+        // offset (18x the vertex index), which rendered every pooled mesh after the
+        // first as garbage — invisible in the single-mesh offscreen tests, obvious
+        // in a real cell. Two visible quads side by side: the second one's pixels
+        // only land if its rebased indices reach its own vertices.
+        OnGlThread(rig =>
+        {
+            int white = rig.Texture([255, 255, 255, 255]);
+            var background = rig.Frame();
+
+            var left = Rig.Quad(white);
+            UploadQuad(left);
+            Rig.Place(left, new Vector3(-1.2f, 0f, 0f));
+            var right = Rig.Quad(white);
+            UploadQuad(right);
+            Rig.Place(right, new Vector3(1.2f, 0f, 0f));
+            rig.Renderer.AddMesh(left);
+            rig.Renderer.AddMesh(right);
+
+            left.IsPooled.Should().BeTrue("the renderer adopts plain meshes into the pool");
+            right.IsPooled.Should().BeTrue();
+            right.VertexOffset.Should().BeGreaterThan(0, "the second mesh sits past the first in the pool");
+
+            var img = rig.Frame();
+            // At the default 25-degree FOV and distance 10 the frustum is ~2.2 units
+            // half-width at the quads' plane: quads centred at x = +/-1.2 span
+            // [-2.2, -0.2] and [0.2, 2.2], leaving a background gap around the centre.
+            foreach (var (x, because) in new[] { (Size / 4, "the left quad"), (3 * Size / 4, "the right quad") })
+            {
+                var p = Px(img, x, Size / 2);
+                var b = Px(background, x, Size / 2);
+                ((int)p[0]).Should().BeGreaterThan((int)b[0] + 60, $"{because} draws over the background (pooled, rebased indices)");
+            }
+            var centre = Px(img, Size / 2, Size / 2);
+            var centreBg = Px(background, Size / 2, Size / 2);
+            ((int)centre[0]).Should().BeInRange(centreBg[0] - 2, centreBg[0] + 2, "the gap between the quads stays background");
         });
     }
 

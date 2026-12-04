@@ -85,7 +85,7 @@ it; the tool's word is not enough.
 
 ## Performance
 
-### 8. Dense-scene draw-call reduction — Phase 1 shipped, GL 4.6 modernization open
+### 8. Dense-scene draw-call reduction — Phase 1 shipped, Phase 2 in progress
 - **Shipped (2026-12-04, see CHANGELOG "Unreleased" and `RENDERING_PIPELINE.md` Part 7):** the
   CPU-side half of the dense-scene fix, decided after measuring a dense interior (Alftand01:
   4,447 meshes, 63 lights) at ~3 fps. Every pass submitted every mesh every frame; point-light
@@ -97,14 +97,28 @@ it; the tool's word is not enough.
   validated GLSL, no Avalonia embedding); a Silk.NET Vulkan rewrite stays the fallback if
   Phase 2 misses its targets — the framework-independent data layer (Nif/Assets/World) survives
   any later port.
-- **Open (Phase 2):** GL 4.6 modernization in this repo — multi-draw indirect per material
-  batch (GL 4.3+), bindless textures (4.4+), persistent-mapped per-frame buffers, PBO async
-  texture streaming, compute-based culling feeding MDI. The Phase 1 per-mesh path stays behind
-  a flag as the fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps, cell load
-  time measurably down.
+- **Shipped (Phase 2 groundwork, 2026-12-04):** `GlGeometryPool` — one VAO/VBO/IBO for every
+  plain mesh, adopted at `AddMesh` (one-time readback), indices rebased so draws need no
+  base-vertex on GL 3.3. Thousands of buffer objects become ranges in two buffers and each pass
+  binds one VAO. Plus `GlCapabilities`, the version/extension probe the 4.3+/4.4+ paths gate on.
+- **Fixed (2026-12-04):** pool VBO capacities are powers of two, never multiples of the
+  18-float stride, so the first mesh past every growth boundary started mid-vertex and its
+  indices were rebased by the truncated `offset/18` — shifted-by-17-floats geometry, "small
+  distorted meshes and missing objects away from the spawn view" (3,226 of Alftand01's 4,447
+  meshes; the spawn view happened to show only aligned ones, which made the regression look
+  position-dependent). Capacities are now stride-aligned and `Allocate` rejects unaligned
+  vertex data. Verified: 24-position sweep on Alftand01, pooled build pixel-identical to the
+  Phase 1 build at every position (0.000% diff), cull vs no-cull identical.
+- **Open (Phase 2):** multi-draw indirect per material batch on top of the pool (GL 4.3+,
+  per-draw data in an SSBO indexed by gl_DrawID), bindless textures (4.4+), persistent-mapped
+  per-frame buffers, PBO async texture streaming, compute-based culling feeding MDI. The Phase 1
+  per-mesh path stays as the fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps,
+  cell load time measurably down.
 - **Test:** `CullingParityTests` (offscreen pixel parity, shadow dirty flags, point-light
-  scoping) and `FrustumTests` (GL-free math) ship with Phase 1. For Phase 2, validate on
-  CellDemo with a dense cell: counters before/after, target ≥ 60 fps + visual parity.
+  scoping), `FrustumTests` (GL-free math) and `GlGeometryPoolTests` (pool allocation/rebase/
+  growth, capability parsing) ship with the work; the offscreen render suite doubles as
+  pixel-parity validation of the pooled draw path. For the MDI milestone, validate on CellDemo
+  with a dense cell: counters before/after, target ≥ 60 fps + visual parity.
 
 ### 9. Optional texture-size cap that reads only the mips it needs *(lead 25)*
 - **Now:** there is no resolution cap. Uploads take the full chain from level 0. `DdsMipPolicy`

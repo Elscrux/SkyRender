@@ -68,6 +68,7 @@ internal sealed class GlScene : IDisposable
         }
         else renderer.Sky = null;
         renderer.EnableShadows = scene.Data.SunShadows;
+        renderer.EnableFrustumCulling = !StartupOptions.Current.NoCull;
         renderer.ShadowBounds = null;
         renderer.PointLights.Clear();
         foreach (var l in scene.Data.Lights)
@@ -180,7 +181,10 @@ internal sealed class GlScene : IDisposable
             if (!b.HasEffectShader && b.TexturePaths.TryGetValue(0, out var slot0)
                 && slot0.EndsWith("_n.dds", StringComparison.OrdinalIgnoreCase)) { ShapesSkipped++; continue; }
 
-            var mesh = GlMeshFactory.Create(b);
+            // Straight into the renderer's shared geometry pool: no private VAO/VBO/EBO
+            // and no adoption readback at AddMesh. Null before Initialize falls back to
+            // the private-buffer path, which AddMesh adoption then pools.
+            var mesh = GlMeshFactory.Create(b, _renderer.GeometryPool);
             NifMaterialBinder.Bind(Textures, _resolver, mesh, b, b.TexturePaths, _bind);
             mesh.ModelTransform = transform;
             if (placed.Cover is { } c && !b.HasEffectShader)

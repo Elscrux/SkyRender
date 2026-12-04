@@ -18,7 +18,11 @@ public static class GlMeshFactory
     /// positions and indices (for ray hit testing) and of bone indices and weights (for
     /// skinned shapes).
     /// </summary>
-    public static GlMesh Create(NifMeshBuilder.BuiltMesh built)
+    /// <param name="pool">When given, the mesh's vertices and indices upload straight into the
+    /// shared geometry pool (no private VAO/VBO/EBO, no adoption readback later). Plain meshes
+    /// only: meshes that later gain terrain layer weights, LOD cells or grass instances must
+    /// keep their own VAO and take the null default.</param>
+    public static GlMesh Create(NifMeshBuilder.BuiltMesh built, GlGeometryPool? pool = null)
     {
         var vertexData = Interleave(
             built.Positions, built.Normals, built.TextureCoordinates,
@@ -27,7 +31,7 @@ public static class GlMeshFactory
         var glMesh = new GlMesh();
         // Before Upload, which keeps the indices only for a shape with hideable partitions.
         glMesh.TrianglePartitionSlots = built.TrianglePartitionSlots;
-        glMesh.Upload(vertexData, built.Indices);
+        glMesh.Upload(vertexData, built.Indices, pool);
         glMesh.ShapeName = built.ShapeName;
         glMesh.IsPrimaryHeadShape = built.IsPrimaryHeadShape;
 

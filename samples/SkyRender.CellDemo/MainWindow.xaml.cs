@@ -543,6 +543,13 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using (var file = File.Create(path)) encoder.Save(file);
             _log.Info($"Saved {path} ({width} x {height}).");
+            _log.Info(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"counters: main draws {_renderer!.DrawCallsMain} (culled {_renderer.CulledMain}), " +
+                $"sun shadow {_renderer.DrawCallsShadowSun}, point shadow {_renderer.DrawCallsShadowPoint} " +
+                $"(culled {_renderer.CulledShadow}), depth prepass {_renderer.DrawCallsDepthPrepass}, " +
+                $"render CPU {_renderer.LastRenderCpuMs:0.00} ms, " +
+                $"camera eye ({_camera.GetEyePosition().X:0.##}, {_camera.GetEyePosition().Y:0.##}, {_camera.GetEyePosition().Z:0.##}) " +
+                $"azimuth {_camera.Azimuth:0.##} elevation {_camera.Elevation:0.##} distance {_camera.Distance:0.##}"));
             if (_shotIndex == 1) SaveWindowImage(Path.Combine(Path.GetDirectoryName(shot)!, Path.GetFileNameWithoutExtension(shot) + "_window.png"));
         }
         AdvanceScript();

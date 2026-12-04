@@ -49,6 +49,8 @@ A reference for how SkyRender parses NIF meshes and renders them, with side-by-s
    - [Point-light shadow scoping](#point-light-shadow-scoping)
    - [Shadow-map dirty flags](#shadow-map-dirty-flags)
    - [State caching and texture sorting](#state-caching-and-texture-sorting)
+   - [The shared geometry pool](#the-shared-geometry-pool)
+   - [Context capabilities](#context-capabilities)
    - [Counters](#counters)
 9. [Appendix A — Shader flag inventory table](#appendix-a--shader-flag-inventory-table)
 9. [Appendix B — BSLightingShaderProperty field inventory](#appendix-b--bslightingshaderproperty-field-inventory)
@@ -1824,6 +1826,51 @@ parity tests). `ForgetResourcesFromDeadContext` resets the signature with everyt
   explicitly.
 - The opaque/alpha-test passes draw in diffuse-texture order (see `_visibleSorted` above), so a
   run of same-material meshes costs one set of binds instead of fifteen per mesh.
+
+### The shared geometry pool
+
+`Gl/GlGeometryPool.cs` is one VAO + VBO + IBO shared by every *plain* mesh (no terrain layer
+weights, no LOD cells, no grass instances — those keep their own VAO because their extra
+attribute streams are per-mesh). Meshes get into the pool two ways: `GlMeshFactory.Create(built,
+pool)` uploads straight into it (what CellDemo does for placed statics — no private buffers are
+ever created), or `GlRenderer.AddMesh` adopts a mesh that uploaded privately, reading its
+buffers back once. Either way the mesh ends up as a (vertexOffset, indexOffset, count) range in
+the shared buffers, its indices rebased by its **vertex index** (the float offset divided by the
+18-float stride — rebasing by the float offset was the "distorted meshes, half the cell missing"
+regression), and its private VAO/VBO/EBO released. A draw is then a plain `DrawElements` at the
+mesh's index offset — no base-vertex parameter, so the pool works on GL 3.3.
+
+**Stride alignment invariant:** every VBO capacity (the 32 MB initial size and every doubled
+growth) is rounded up to a multiple of the 18-float stride, and `Allocate` rejects vertex data
+whose length is not a multiple of it. Powers of two are never multiples of 18, so an unaligned
+capacity put the first mesh past a growth boundary mid-vertex: its indices were rebased by the
+truncated `offset/18` and the mesh rendered shifted by up to 17 floats — "small distorted
+meshes and missing geometry away from the spawn view" (3,226 of Alftand01's 4,447 meshes were
+misaligned; the spawn view happened to show only aligned ones, which is why the regression was
+position-dependent).
+
+The win: a dense cell's thousands of VAO/VBO/EBO objects become ranges in two buffers, and a
+pass binds one VAO instead of one per mesh (`GlRenderer.BindVao` tracks the current binding;
+`Render` unbinds once at the end). Partition hiding (`ApplyHiddenPartitionSlots`) and
+`UpdateVertexData` rewrite the mesh's range in place. The pool grows by doubling with a
+`glCopyBufferSubData` carry; frees go to a coalescing first-fit free list, so cell unload
+returns its ranges for the next load. `Dispose` deletes the pool's objects;
+`ForgetResourcesFromDeadContext` drops the handles without GL calls (host-held pooled meshes
+freeing afterwards become no-ops).
+
+This pool is the foundation the Phase 2 MDI path builds on: multi-draw indirect needs all of a
+batch's geometry behind one VAO, which is exactly what the pool provides.
+
+### Context capabilities
+
+`Gl/GlCapabilities.cs` queries the current context once (`Refresh`, called by
+`GlRenderer.Initialize`): core version, and the extensions the Phase 2 paths gate on —
+`ARB_multi_draw_indirect`, `ARB_bindless_texture`, `ARB_shader_storage_buffer_object`,
+`ARB_shader_draw_parameters`. Extension presence is independent of the core version (NVIDIA
+advertises 4.3+ extensions on a 3.3 context), so the renderer gates its modern paths on
+`IsAtLeast43`/`IsAtLeast46` **and** the extension flags, keeping the GL 3.3 fallback paths for
+offscreen tools and older drivers. The probe enumerates with `glGetStringi`; the deprecated
+concatenated `glGetString(GL_EXTENSIONS)` is empty on modern drivers.
 
 ### Counters
 

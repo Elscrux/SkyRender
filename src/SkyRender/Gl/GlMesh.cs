@@ -348,12 +348,21 @@ public class GlMesh : IDisposable
         var indices = HiddenPartitionSlots == 0
             ? _allIndices
             : FilterIndicesByPartition(_allIndices, TrianglePartitionSlots, HiddenPartitionSlots);
-        // The element buffer binding is VAO state: bind this mesh's VAO first.
-        GL.BindVertexArray(Vao);
-        GL.BindBuffer(BufferTarget.ElementArrayBuffer, Ebo);
-        GL.BufferData(BufferTarget.ElementArrayBuffer, Math.Max(indices.Length, 3) * sizeof(int),
-            indices.Length > 0 ? indices : new int[3], BufferUsageHint.StaticDraw);
-        GL.BindVertexArray(0);
+        if (Pool is { } pool)
+        {
+            // Pooled: write the filtered set into the shared IBO at this mesh's
+            // range, rebased by its vertex offset (the filter works in mesh space).
+            pool.UpdateIndices(IndexOffset, indices.Length > 0 ? indices : Array.Empty<int>(), VertexOffset);
+        }
+        else
+        {
+            // The element buffer binding is VAO state: bind this mesh's VAO first.
+            GL.BindVertexArray(Vao);
+            GL.BindBuffer(BufferTarget.ElementArrayBuffer, Ebo);
+            GL.BufferData(BufferTarget.ElementArrayBuffer, Math.Max(indices.Length, 3) * sizeof(int),
+                indices.Length > 0 ? indices : new int[3], BufferUsageHint.StaticDraw);
+            GL.BindVertexArray(0);
+        }
         IndexCount = indices.Length;
         _appliedHiddenPartitionSlots = HiddenPartitionSlots;
     }
@@ -607,14 +616,77 @@ public class GlMesh : IDisposable
     /// <summary>True once <see cref="Dispose"/> has released this mesh's GL objects.</summary>
     public bool IsDisposed => _disposed;
 
+    // ---- Shared geometry pool (GlGeometryPool) ----
+    // Set by GlRenderer.AddMesh for plain meshes: their vertices and indices move
+    // into the renderer's shared buffers and the private VAO/VBO/EBO are released.
+    // Extra-stream meshes (terrain weights, LOD cells, grass instances) keep their
+    // own VAO and never enter the pool.
+    internal GlGeometryPool? Pool { get; private set; }
+    internal int VertexOffset { get; private set; }
+    internal int IndexOffset { get; private set; }
+    private long _pooledVertexFloats;
+    private long _pooledIndexInts;
+    public bool IsPooled => Pool != null;
+
+    /// <summary>Moves this mesh's buffers into <paramref name="pool"/> and releases
+    /// its private VAO/VBO/EBO. GL thread only; called by the renderer at AddMesh
+    /// time, reading the buffers back once so hosts need no changes.</summary>
+    /// <remarks>The index range is sized for the FULL index set (<see cref="_allIndices"/>)
+    /// even when the EBO currently holds a partition-filtered subset: unhiding slots later
+    /// writes the full set back into the range, and a range sized for the filtered subset
+    /// would overflow into the next mesh's indices.</remarks>
+    internal void AdoptIntoPool(GlGeometryPool pool)
+    {
+        if (Pool != null || _disposed) return;
+        GL.BindBuffer(BufferTarget.ArrayBuffer, Vbo);
+        GL.GetBufferParameter(BufferTarget.ArrayBuffer, BufferParameterName.BufferSize, out long vboBytes);
+        var verts = new float[vboBytes / sizeof(float)];
+        GL.GetBufferSubData(BufferTarget.ArrayBuffer, IntPtr.Zero, new IntPtr(vboBytes), verts);
+        GL.BindBuffer(BufferTarget.ElementArrayBuffer, Ebo);
+        GL.GetBufferParameter(BufferTarget.ElementArrayBuffer, BufferParameterName.BufferSize, out long eboBytes);
+        var idx = new int[eboBytes / sizeof(int)];
+        GL.GetBufferSubData(BufferTarget.ElementArrayBuffer, IntPtr.Zero, new IntPtr(eboBytes), idx);
+
+        // Range for the full set; the (possibly filtered) current set is written at its start.
+        long indexRange = _allIndices?.LongLength ?? idx.LongLength;
+        pool.Allocate(verts, idx, indexRange, out int vo, out int io);
+        VertexOffset = vo;
+        IndexOffset = io;
+        _pooledVertexFloats = verts.LongLength;
+        _pooledIndexInts = indexRange;
+        Pool = pool;
+
+        GL.DeleteVertexArray(Vao);
+        GL.DeleteBuffer(Vbo);
+        GL.DeleteBuffer(Ebo);
+        Vao = 0;
+        Vbo = 0;
+        Ebo = 0;
+    }
+
     /// <summary>
-    /// Creates the VAO/VBO/EBO from interleaved vertex data and indices.
+    /// Creates the VAO/VBO/EBO from interleaved vertex data and indices, or uploads into
+    /// <paramref name="pool"/> when given (the shared geometry pool: no private buffers, and
+    /// the renderer's AddMesh adoption readback is never needed).
     /// </summary>
-    public void Upload(float[] vertexData, int[] indices)
+    public void Upload(float[] vertexData, int[] indices) => Upload(vertexData, indices, null);
+
+    public void Upload(float[] vertexData, int[] indices, GlGeometryPool? pool)
     {
         IndexCount = indices.Length;
         // Kept (by reference) only for shapes whose partitions a host can hide.
         _allIndices = TrianglePartitionSlots != null ? indices : null;
+
+        if (pool != null)
+        {
+            pool.Allocate(vertexData, indices, out int vo, out int io);
+            VertexOffset = vo;
+            IndexOffset = io;
+            _pooledVertexFloats = vertexData.LongLength;
+            _pooledIndexInts = indices.LongLength;
+            Pool = pool;
+            return;
+        }
 
         Vao = GL.GenVertexArray();
         Vbo = GL.GenBuffer();
@@ -727,8 +799,20 @@ public class GlMesh : IDisposable
     /// <summary>
     /// Re-uploads vertex data (e.g. after a CPU-side deformation). Preserves the same VAO/VBO.
     /// </summary>
+    /// <remarks>A pooled mesh must re-upload the same number of vertices: its range in the
+    /// shared buffer is fixed, and a different size would overwrite the neighbouring mesh's
+    /// vertices. Rebuild the mesh (new <see cref="Upload"/>) to change its vertex count.</remarks>
     public void UpdateVertexData(float[] vertexData)
     {
+        if (Pool is { } pool)
+        {
+            if (vertexData.LongLength != _pooledVertexFloats)
+                throw new InvalidOperationException(
+                    $"UpdateVertexData on pooled mesh '{ShapeName}': {vertexData.LongLength} floats != " +
+                    $"{_pooledVertexFloats} allocated. A pooled mesh's vertex count is fixed; rebuild it instead.");
+            pool.UpdateVertices(VertexOffset, vertexData);
+            return;
+        }
         GL.BindBuffer(BufferTarget.ArrayBuffer, Vbo);
         GL.BufferSubData(BufferTarget.ArrayBuffer, IntPtr.Zero,
             vertexData.Length * sizeof(float), vertexData);
@@ -738,9 +822,17 @@ public class GlMesh : IDisposable
     {
         if (!_disposed)
         {
-            GL.DeleteVertexArray(Vao);
-            GL.DeleteBuffer(Vbo);
-            GL.DeleteBuffer(Ebo);
+            if (Pool is { } pool)
+            {
+                pool.Free(VertexOffset, _pooledVertexFloats, IndexOffset, _pooledIndexInts);
+                Pool = null;
+            }
+            else
+            {
+                GL.DeleteVertexArray(Vao);
+                GL.DeleteBuffer(Vbo);
+                GL.DeleteBuffer(Ebo);
+            }
             if (LayerWeightVbo != 0) GL.DeleteBuffer(LayerWeightVbo);
             if (InstanceVbo != 0) GL.DeleteBuffer(InstanceVbo);
             if (LodCellVbo != 0) GL.DeleteBuffer(LodCellVbo);

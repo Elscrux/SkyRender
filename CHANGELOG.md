@@ -4,6 +4,34 @@
 
 ### Added
 
+- Shared geometry pool + context capability probe (Phase 2 groundwork; see
+  `docs/RENDERING_PIPELINE.md` Part 7):
+  - `Gl/GlGeometryPool.cs`: one VAO/VBO/IBO for every plain mesh. `GlMeshFactory.Create(built,
+    pool)` uploads straight into it (CellDemo's placed statics); meshes that uploaded privately
+    are adopted at `GlRenderer.AddMesh` (one-time buffer readback). Either way a dense cell's
+    thousands of buffer objects become ranges in two shared buffers and each pass binds one VAO
+    instead of one per mesh. GL 3.3-compatible (indices rebased by vertex index, no base-vertex
+    draws); the MDI path builds on it. Meshes with terrain layer weights, LOD cells or grass
+    instances keep their own VAO.
+  - `GlRenderer.EnableFrustumCulling`: the Phase 1 culling as a toggle (fallback path for hosts
+    that mutate mesh state the bounds cannot see).
+  - CellDemo logs the per-pass draw counters with every `--shot` and takes `--no-cull`.
+  - `Gl/GlCapabilities.cs`: core-version + extension probe (`ARB_multi_draw_indirect`,
+    `ARB_bindless_texture`, `ARB_shader_storage_buffer_object`, `ARB_shader_draw_parameters`)
+    via `glGetStringi`, gating the Phase 2 GL 4.3+/4.4+ paths while the 3.3 fallback stays.
+  - Tests: `GlGeometryPoolTests` (allocation/rebase/free/growth on a 3.3 context, capability
+    parsing); the existing offscreen render tests double as pixel-parity validation of the
+    pooled draw path.
+  - Fix: every pool VBO capacity is rounded up to a multiple of the 18-float stride and
+    `Allocate` rejects unaligned vertex data. Powers-of-two capacities put the first mesh past
+    a growth boundary mid-vertex, so its indices were rebased by the truncated `offset/18` and
+    the mesh rendered shifted by up to 17 floats — distorted meshes and missing geometry at
+    camera positions away from the spawn view (3,226 of Alftand01's 4,447 meshes; the spawn
+    view happened to show only aligned ones). Regression test
+    `Allocations_stay_stride_aligned_across_growth`.
+
+### Added (Phase 1)
+
 - Frustum culling and point-light shadow scoping (Phase 1 of the dense-scene performance work;
   see `docs/RENDERING_PIPELINE.md` Part 7). A dense interior that submitted ~107,000 point-shadow
   draw calls per frame now submits a few hundred:
