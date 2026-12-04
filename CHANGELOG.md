@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Frustum culling and point-light shadow scoping (Phase 1 of the dense-scene performance work;
+  see `docs/RENDERING_PIPELINE.md` Part 7). A dense interior that submitted ~107,000 point-shadow
+  draw calls per frame now submits a few hundred:
+  - `Gl/Frustum.cs`: GL-free frustum plane extraction + conservative sphere tests, unit-tested in
+    `SkyRender.Core.Tests`.
+  - `GlMesh.LocalBoundingSphere`: model-local bounding sphere from the CPU positions, cached with
+    `LocalCenter` and dropped by `InvalidateLocalCenter()`.
+  - `GlRenderer`: one frustum-culled draw list per frame shared by the main passes and the depth
+    prepass; per-face frustum culling in the sun and point-light shadow passes; point-shadow
+    casters scoped to each light's radius sphere before its six cube faces.
+  - `GlShaderProgram` caches per-location uniform values and skips redundant sets; `GlRenderer`
+    caches per-unit texture binds and draws the opaque/alpha-test passes in diffuse-texture order
+    (NIF block order is preserved where it matters: blended decals).
+  - Sun and point-light shadow maps re-render only when their inputs change (lights, mesh set,
+    transforms, clip plane); `GlRenderer.AlwaysRenderShadows` bypasses the check.
+  - Per-frame counters on `GlRenderer`: `DrawCallsMain`, `DrawCallsShadowSun`,
+    `DrawCallsShadowPoint`, `DrawCallsDepthPrepass`, `CulledMain`, `CulledShadow`,
+    `LastRenderCpuMs`, plus a one-shot culling summary through `DiagnosticLog`.
+  - Offscreen parity tests (`CullingParityTests`): a scene with off-screen meshes renders
+    pixel-identical to the same scene without them; shadow maps skip re-rendering while the
+    scene is unchanged; point-light casters are scoped to the light radius.
+
 ## 4.2.0
 
 ### Added

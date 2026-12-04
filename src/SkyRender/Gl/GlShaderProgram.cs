@@ -58,34 +58,95 @@ public class GlShaderProgram : IDisposable
         return loc;
     }
 
-    public void SetBool(string name, bool value) =>
-        GL.Uniform1(GetUniformLocation(name), value ? 1 : 0);
+    // Per-location last-set values. GL uniform state lives on the program object, so the
+    // cache stays valid across Use() calls; a redundant glUniform* is skipped when the
+    // value did not change. Keyed by location (not name) so the per-draw hot path avoids
+    // the name dictionary entirely. Scalar int/float caches are separate because
+    // GL.Uniform1 dispatches on the CLR type (Uniform1i vs Uniform1f).
+    private readonly Dictionary<int, int> _lastInt = new();
+    private readonly Dictionary<int, float> _lastFloat = new();
+    private readonly Dictionary<int, (float, float)> _lastV2 = new();
+    private readonly Dictionary<int, (float, float, float)> _lastV3 = new();
+    private readonly Dictionary<int, (float, float, float, float)> _lastV4 = new();
+    private readonly Dictionary<int, OpenTK.Mathematics.Matrix4> _lastM4 = new();
+    private readonly Dictionary<int, OpenTK.Mathematics.Matrix3> _lastM3 = new();
 
-    public void SetInt(string name, int value) =>
-        GL.Uniform1(GetUniformLocation(name), value);
+    /// <summary>Drops the cached uniform values so the next set of every uniform is
+    /// pushed. Needed after anything outside these setters may have touched the
+    /// program's uniforms (there is none today; kept as a safety valve).</summary>
+    public void InvalidateUniformCache()
+    {
+        _lastInt.Clear();
+        _lastFloat.Clear();
+        _lastV2.Clear();
+        _lastV3.Clear();
+        _lastV4.Clear();
+        _lastM4.Clear();
+        _lastM3.Clear();
+    }
 
-    public void SetFloat(string name, float value) =>
-        GL.Uniform1(GetUniformLocation(name), value);
+    public void SetBool(string name, bool value) => SetInt(name, value ? 1 : 0);
 
-    public void SetVector2(string name, float x, float y) =>
-        GL.Uniform2(GetUniformLocation(name), x, y);
+    public void SetInt(string name, int value)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastInt.TryGetValue(loc, out int last) && last == value) return;
+        GL.Uniform1(loc, value);
+        _lastInt[loc] = value;
+    }
 
-    public void SetVector3(string name, float x, float y, float z) =>
-        GL.Uniform3(GetUniformLocation(name), x, y, z);
+    public void SetFloat(string name, float value)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastFloat.TryGetValue(loc, out float last) && last == value) return;
+        GL.Uniform1(loc, value);
+        _lastFloat[loc] = value;
+    }
 
-    public void SetVector4(string name, float x, float y, float z, float w) =>
-        GL.Uniform4(GetUniformLocation(name), x, y, z, w);
+    public void SetVector2(string name, float x, float y)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastV2.TryGetValue(loc, out var last) && last == (x, y)) return;
+        GL.Uniform2(loc, x, y);
+        _lastV2[loc] = (x, y);
+    }
+
+    public void SetVector3(string name, float x, float y, float z)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastV3.TryGetValue(loc, out var last) && last == (x, y, z)) return;
+        GL.Uniform3(loc, x, y, z);
+        _lastV3[loc] = (x, y, z);
+    }
+
+    public void SetVector4(string name, float x, float y, float z, float w)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastV4.TryGetValue(loc, out var last) && last == (x, y, z, w)) return;
+        GL.Uniform4(loc, x, y, z, w);
+        _lastV4[loc] = (x, y, z, w);
+    }
 
     /// <summary>Convenience overload for the section-clip plane, which the renderer
     /// carries as a <see cref="OpenTK.Mathematics.Vector4"/> of (normal.xyz, -distance).</summary>
     public void SetVector4(string name, OpenTK.Mathematics.Vector4 v) =>
-        GL.Uniform4(GetUniformLocation(name), v.X, v.Y, v.Z, v.W);
+        SetVector4(name, v.X, v.Y, v.Z, v.W);
 
-    public void SetMatrix4(string name, ref OpenTK.Mathematics.Matrix4 matrix) =>
-        GL.UniformMatrix4(GetUniformLocation(name), false, ref matrix);
+    public void SetMatrix4(string name, ref OpenTK.Mathematics.Matrix4 matrix)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastM4.TryGetValue(loc, out var last) && last == matrix) return;
+        GL.UniformMatrix4(loc, false, ref matrix);
+        _lastM4[loc] = matrix;
+    }
 
-    public void SetMatrix3(string name, ref OpenTK.Mathematics.Matrix3 matrix) =>
-        GL.UniformMatrix3(GetUniformLocation(name), false, ref matrix);
+    public void SetMatrix3(string name, ref OpenTK.Mathematics.Matrix3 matrix)
+    {
+        int loc = GetUniformLocation(name);
+        if (_lastM3.TryGetValue(loc, out var last) && last == matrix) return;
+        GL.UniformMatrix3(loc, false, ref matrix);
+        _lastM3[loc] = matrix;
+    }
 
     private static int CompileShader(ShaderType type, string source)
     {

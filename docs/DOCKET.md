@@ -85,14 +85,26 @@ it; the tool's word is not enough.
 
 ## Performance
 
-### 8. Keep the shadow map while nothing it depends on changes *(lead 27, adapted)*
-- **Now:** the sun shadow pass and every point-light cube re-render each frame (`GlRenderer`
-  ~1326–1332).
-- **Change:** skip the pass when the casters, the light and the light frustum are unchanged. That
-  is a cache key, not the outside tool's 0.4 s timer, which shows stale shadows.
-- **Test:** `RenderTimings` on an interactive world scene with point-light shadows, orbiting the
-  camera. Also check pixel equality between the cached and the re-rendered frame.
-- **Worth:** medium for interactive world views (viewprobe); nothing for one-shot stills.
+### 8. Dense-scene draw-call reduction — Phase 1 shipped, GL 4.6 modernization open
+- **Shipped (2026-12-04, see CHANGELOG "Unreleased" and `RENDERING_PIPELINE.md` Part 7):** the
+  CPU-side half of the dense-scene fix, decided after measuring a dense interior (Alftand01:
+  4,447 meshes, 63 lights) at ~3 fps. Every pass submitted every mesh every frame; point-light
+  shadows alone cost 4 lights × 6 faces × 4,447 meshes ≈ 107,000 draw calls. Phase 1 adds
+  per-mesh bounding spheres, frustum culling in the main passes / depth prepass / shadow passes,
+  point-shadow caster scoping to each light's radius, per-location uniform caching, per-unit
+  texture-bind caching, diffuse-texture draw ordering, dirty-flagged shadow maps and per-pass
+  draw-call counters. MonoGame was disqualified (GL 3.3/DX11 ceiling, HLSL re-port of the
+  validated GLSL, no Avalonia embedding); a Silk.NET Vulkan rewrite stays the fallback if
+  Phase 2 misses its targets — the framework-independent data layer (Nif/Assets/World) survives
+  any later port.
+- **Open (Phase 2):** GL 4.6 modernization in this repo — multi-draw indirect per material
+  batch (GL 4.3+), bindless textures (4.4+), persistent-mapped per-frame buffers, PBO async
+  texture streaming, compute-based culling feeding MDI. The Phase 1 per-mesh path stays behind
+  a flag as the fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps, cell load
+  time measurably down.
+- **Test:** `CullingParityTests` (offscreen pixel parity, shadow dirty flags, point-light
+  scoping) and `FrustumTests` (GL-free math) ship with Phase 1. For Phase 2, validate on
+  CellDemo with a dense cell: counters before/after, target ≥ 60 fps + visual parity.
 
 ### 9. Optional texture-size cap that reads only the mips it needs *(lead 25)*
 - **Now:** there is no resolution cap. Uploads take the full chain from level 0. `DdsMipPolicy`

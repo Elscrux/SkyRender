@@ -514,7 +514,43 @@ public class GlMesh : IDisposable
     /// data in place after install — without this the alpha-pass distance sort
     /// keeps sorting by the pre-rewrite centroid. Additive; existing callers are
     /// unaffected.</summary>
-    public void InvalidateLocalCenter() => _localCenter = null;
+    public void InvalidateLocalCenter()
+    {
+        _localCenter = null;
+        _localBoundingSphere = null;
+    }
+
+    private (Vector3 Center, float Radius)? _localBoundingSphere;
+
+    /// <summary>Model-local bounding sphere of the shape's vertices, computed once from
+    /// <see cref="CpuPositions"/> (center = centroid, radius = farthest vertex from it) and
+    /// cached alongside <see cref="LocalCenter"/>, whose invalidation drops it too. The
+    /// renderer derives a world-space sphere from it each frame for frustum culling and
+    /// point-light shadow scoping. Radius 0 when no CPU positions are present; callers
+    /// treat that as "no bounds known" and draw conservatively.</summary>
+    public (Vector3 Center, float Radius) LocalBoundingSphere
+    {
+        get
+        {
+            if (_localBoundingSphere == null)
+            {
+                var c = LocalCenter;
+                float r = 0f;
+                var p = CpuPositions;
+                if (p != null)
+                {
+                    for (int i = 0; i < p.Length; i++)
+                    {
+                        var d = p[i] - c;
+                        float len = d.Length();
+                        if (len > r) r = len;
+                    }
+                }
+                _localBoundingSphere = (c, r);
+            }
+            return _localBoundingSphere.Value;
+        }
+    }
 
     // CPU-side per-vertex skin weights. Both arrays are flat with 4 entries per
     // vertex (CpuBoneIndices[vi*4 + k] is the k-th bone for vertex vi, with

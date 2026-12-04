@@ -43,7 +43,14 @@ A reference for how SkyRender parses NIF meshes and renders them, with side-by-s
    - [Placing references](#placing-references)
    - [Grass](#grass)
    - [Distant LOD](#distant-lod)
-8. [Appendix A — Shader flag inventory table](#appendix-a--shader-flag-inventory-table)
+8. [Part 7 — Per-frame culling and draw-list management](#part-7--per-frame-culling-and-draw-list-management)
+   - [Bounding spheres](#bounding-spheres)
+   - [Frustum culling](#frustum-culling)
+   - [Point-light shadow scoping](#point-light-shadow-scoping)
+   - [Shadow-map dirty flags](#shadow-map-dirty-flags)
+   - [State caching and texture sorting](#state-caching-and-texture-sorting)
+   - [Counters](#counters)
+9. [Appendix A — Shader flag inventory table](#appendix-a--shader-flag-inventory-table)
 9. [Appendix B — BSLightingShaderProperty field inventory](#appendix-b--bslightingshaderproperty-field-inventory)
 10. [Appendix C — Texture slot inventory](#appendix-c--texture-slot-inventory)
 
@@ -1744,6 +1751,87 @@ time by its plugin from `DynDOLOD_NG_<w>.txt`) is not object LOD and is not draw
 A host that draws LOD should push its far plane out (about 100 cells is the engine's render
 distance) and pass it as `DistantLodRequest.MaxDistance`. Characters never carry `DistantLod`, so
 character output is unchanged.
+
+---
+
+## Part 7 — Per-frame culling and draw-list management
+
+The draw loop descends from the single-model character viewer, which assumes tens of shapes. A
+loaded cell carries thousands, and without per-frame rejection every pass submitted every mesh
+every frame — a dense interior (4,447 meshes, 63 lights) cost ~107,000 point-shadow draw calls
+plus ~4,447 main-pass draws per frame. This part is what stands between the mesh list and the GL
+calls. Everything here is CPU-side; the GL 3.3 pipeline is unchanged.
+
+### Bounding spheres
+
+`GlMesh.LocalBoundingSphere` (center = vertex centroid, radius = farthest vertex from it) is
+computed lazily from `CpuPositions` and cached alongside `LocalCenter`; `GlMeshFactory.Create`
+pre-warms it. `InvalidateLocalCenter()` drops both, so hosts that rewrite vertex data in place
+keep correct bounds. The renderer derives a world-space sphere per frame
+(`GlRenderer.WorldBoundingSphere`): the center through `ModelTransform * ModelScale`, the radius
+scaled by the transform's largest basis-vector length — conservative for non-uniform placement
+transforms. A mesh without CPU positions has no bounds and always draws.
+
+### Frustum culling
+
+`Gl/Frustum.cs` extracts six outward-facing planes from the combined view-projection
+(Gribb–Hartmann; OpenTK uploads row-major so the planes come from the matrix's *columns*) and
+tests spheres against them. A sphere touching a plane counts as inside, so borderline geometry
+draws rather than pops at the screen edge. The planes are normalized, which the radius offset
+requires.
+
+One culled list is built per frame in `Render()` and shared:
+
+- `_visibleMain` — NIF block order preserved. The alpha-blend pass depends on it: blended
+  non-decals are re-sorted back-to-front by camera distance, but decals must keep NIF block
+  order (their layering is author-intended and rotation-stable; see the blend-pass notes in
+  Part 2).
+- `_visibleSorted` — the same set stably reordered by diffuse texture, used only by the opaque
+  and alpha-test passes, where draw order is depth-resolved anyway.
+
+The depth prepass culls against the same camera frustum. The wireframe overlay and the
+hidden-surface tint pass iterate `_visibleMain`. Instanced grass is never culled per mesh (its
+instances span cells; per-instance culling is future work).
+
+### Point-light shadow scoping
+
+`RenderPointShadowPasses` scopes casters once per shadowed light: a mesh whose world sphere does
+not intersect the light's radius sphere (`PointLight.Radius * ModelScale`) is rejected before any
+face is rendered, using the same caster rules as the face passes (`IsShadowCaster`). Each of the
+six cube faces then frustum-culls the survivors against its own face frustum. This is the single
+biggest win in interiors: 4 shadowed lights × 6 faces × 4,447 meshes collapses to a few hundred
+draws.
+
+### Shadow-map dirty flags
+
+The sun's shadow map and the point-light cube maps re-render only when a signature over
+everything they read changes: the mesh set (version counter plus per-mesh transform and
+caster-relevant state hash), the key light's direction/color/intensity, the shadow frustum
+settings, `ModelScale`, the clip plane, and the point lights. An unchanged scene skips both
+shadow passes entirely — the depth maps from the previous frame are still valid. `AlwaysRenderShadows`
+bypasses the check (escape hatch for hosts mutating state the signature cannot see, and for
+parity tests). `ForgetResourcesFromDeadContext` resets the signature with everything else.
+
+### State caching and texture sorting
+
+- `GlShaderProgram` caches the last value per uniform location and skips redundant
+  `glUniform*` calls. GL uniform state lives on the program object, so the cache is valid across
+  `Use()` calls; `InvalidateUniformCache()` is the safety valve.
+- `GlRenderer` tracks the last texture bound per unit (`BindTexture`/`BindTexture2D`) and skips
+  redundant binds. The cache resets at the top of every `Render()` because texture creation
+  outside the draw loops (material binder, FBO setup) rebinds units behind its back; creation
+  paths inside the frame (`Ensure*Fbo`, LOD cell upload, sky texture loads) invalidate it
+  explicitly.
+- The opaque/alpha-test passes draw in diffuse-texture order (see `_visibleSorted` above), so a
+  run of same-material meshes costs one set of binds instead of fifteen per mesh.
+
+### Counters
+
+`GlRenderer` exposes per-frame counters, reset at the top of `Render()`: `DrawCallsMain`,
+`DrawCallsShadowSun`, `DrawCallsShadowPoint`, `DrawCallsDepthPrepass`, `CulledMain`,
+`CulledShadow`, and `LastRenderCpuMs`. With a `DiagnosticLog` sink bound, a one-shot summary
+lands in the capture file (re-armed when the sink is re-bound, like the GL-state and draw-list
+dumps). These are the before/after numbers for the performance work in the docket.
 
 ---
 

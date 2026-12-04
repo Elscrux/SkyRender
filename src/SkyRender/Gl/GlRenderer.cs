@@ -128,9 +128,64 @@ public class GlRenderer : IDisposable
     // non-decals sorted back-to-front each frame, then decals in NIF block
     // order. Reused to avoid per-frame allocation.
     private readonly List<GlMesh> _blendDrawList = new();
+
+    // Phase 1 perf: per-frame culled draw lists. _visibleMain keeps NIF block
+    // order (the alpha-blend pass's decal layering depends on it); _visibleSorted
+    // is the same set ordered by diffuse texture for the opaque/alpha-test
+    // passes, so consecutive meshes share texture binds. _shadowCandidates holds
+    // the meshes scoped to one point light's radius before its six face passes.
+    private readonly List<GlMesh> _visibleMain = new();
+    private readonly List<GlMesh> _visibleSorted = new();
+    private readonly List<GlMesh> _shadowCandidates = new();
+    // Bumped by AddMesh/RemoveMesh/ClearMeshes; part of the shadow-map dirty signature.
+    private int _meshListVersion;
+
+    // Last texture bound per texture unit (0..31), with a target tag so a 2D bind
+    // never satisfies a cubemap slot. Reset at the top of every Render(): texture
+    // creation outside the draw loops (material binder, FBO setup) can rebind
+    // units behind this cache's back, and within-frame reuse is where the win is
+    // anyway (15 binds per mesh per pass -> one per unique texture per unit).
+    private const int TextureBindCacheUnits = 32;
+    private readonly int[] _lastBoundTex = new int[TextureBindCacheUnits];
+    // 0 = untracked, 1 = Texture2D, 2 = TextureCubeMap, 3 = TextureCubeMapArray.
+    private readonly byte[] _lastBoundTarget = new byte[TextureBindCacheUnits];
+
     // Water with GlMesh.WaterSceneDepth reads the opaque scene's depth (the SSAO depth prepass,
     // run for it when ambient occlusion is off). True while that texture is bound for this frame.
     private bool _waterDepthBound;
+    private void BindTexture(int unit, TextureTarget target, int texture)
+    {
+        byte tag = target switch
+        {
+            TextureTarget.Texture2D => 1,
+            TextureTarget.TextureCubeMap => 2,
+            TextureTarget.TextureCubeMapArray => 3,
+            _ => 0,
+        };
+        if (tag != 0 && unit < TextureBindCacheUnits
+            && _lastBoundTarget[unit] == tag && _lastBoundTex[unit] == texture) return;
+        GL.ActiveTexture(TextureUnit.Texture0 + unit);
+        GL.BindTexture(target, texture);
+        if (tag != 0 && unit < TextureBindCacheUnits)
+        {
+            _lastBoundTarget[unit] = tag;
+            _lastBoundTex[unit] = texture;
+        }
+    }
+
+    private void BindTexture2D(int unit, int texture) => BindTexture(unit, TextureTarget.Texture2D, texture);
+
+    /// <summary>Drops the per-unit bind cache after code outside the draw loops has
+    /// created and bound textures (FBO setup, LOD cell upload) — those binds bypass
+    /// <see cref="BindTexture"/> and would otherwise leave the cache stale.</summary>
+    private void InvalidateTextureBindCache()
+    {
+        // Null-guarded: the disposal symmetry test drives ForgetResourcesFromDeadContext
+        // on an uninitialized renderer whose field initializers never ran.
+        if (_lastBoundTex != null) Array.Clear(_lastBoundTex);
+        if (_lastBoundTarget != null) Array.Clear(_lastBoundTarget);
+    }
+
     private bool _initialized;
     private bool _disposed;
     // 1x1 black cubemap bound to texture unit 6 whenever the active mesh has
@@ -642,8 +697,7 @@ public class GlRenderer : IDisposable
         shader.SetFloat("u_alpha", alpha);
         if (sample)
         {
-            GL.ActiveTexture(TextureUnit.Texture0);
-            GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
+            BindTexture2D(0, mesh.DiffuseTexture);
         }
 
         bool blendWas = GL.IsEnabled(EnableCap.Blend);
@@ -1444,6 +1498,7 @@ public class GlRenderer : IDisposable
                 if (_lodCellTex == -1)
                 {
                     _lodCellTex = GL.GenTexture();
+                    InvalidateTextureBindCache();
                     GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
                     GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
                     GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
@@ -1459,9 +1514,7 @@ public class GlRenderer : IDisposable
         }
         if (_lodCellTex != -1)
         {
-            GL.ActiveTexture(TextureUnit.Texture0 + LodCellUnit);
-            GL.BindTexture(TextureTarget.Texture2D, _lodCellTex);
-            GL.ActiveTexture(TextureUnit.Texture0);
+            BindTexture2D(LodCellUnit, _lodCellTex);
         }
     }
 
@@ -1475,14 +1528,47 @@ public class GlRenderer : IDisposable
         shader.SetVector4("u_lodCellRect", _lodCellRect);
     }
 
+    // ---- Phase 1 performance instrumentation ----
+    // Per-frame draw-call and culling counters, reset at the top of Render() and
+    // valid after it returns. DrawCallsMain counts the four solid passes (opaque,
+    // alpha-test, alpha-blend, hidden-surface tint); the shadow counters count
+    // sun + point-face depth draws; DrawCallsDepthPrepass counts the SSAO/water
+    // depth prepass. CulledMain / CulledShadow count meshes skipped by frustum or
+    // light-radius tests before any GL work.
+    public int DrawCallsMain { get; private set; }
+    public int DrawCallsShadowSun { get; private set; }
+    public int DrawCallsShadowPoint { get; private set; }
+    public int DrawCallsDepthPrepass { get; private set; }
+    public int CulledMain { get; private set; }
+    public int CulledShadow { get; private set; }
+    /// <summary>CPU time of the last <see cref="Render"/> call (issuing the GL
+    /// calls), in milliseconds. GPU time is the host's <see cref="Viewing.FrameStats"/> job.</summary>
+    public double LastRenderCpuMs { get; private set; }
+
+    /// <summary>Forces the sun and point-light shadow maps to re-render every frame,
+    /// bypassing the dirty-flag check. Escape hatch for hosts that mutate mesh render
+    /// state the shadow signature cannot see, and for parity testing.</summary>
+    public bool AlwaysRenderShadows { get; set; }
+
+    // Shadow-map dirty tracking: a hash over everything the shadow depth passes
+    // read (lights, mesh set, per-mesh transforms and caster-relevant state,
+    // ModelScale, clip plane). When it matches the previous frame the depth maps
+    // are still valid and both shadow passes are skipped entirely. Reset by
+    // ForgetResourcesFromDeadContext (context death invalidates the textures too).
+    private ulong _shadowSignature;
+    private bool _hasShadowSignature;
+    private System.Diagnostics.Stopwatch? _renderStopwatch;
+
     public void AddMesh(GlMesh mesh)
     {
         _meshes.Add(mesh);
+        _meshListVersion++;
     }
 
     public void RemoveMesh(GlMesh mesh)
     {
         _meshes.Remove(mesh);
+        _meshListVersion++;
     }
 
     public void ClearMeshes()
@@ -1490,6 +1576,7 @@ public class GlRenderer : IDisposable
         foreach (var mesh in _meshes)
             mesh.Dispose();
         _meshes.Clear();
+        _meshListVersion++;
     }
 
     public IReadOnlyList<GlMesh> Meshes => _meshes;
@@ -1521,6 +1608,20 @@ public class GlRenderer : IDisposable
         if (!_initialized || _shader == null) return;
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
 
+        // Phase 1 perf: reset the per-frame counters and the texture-bind cache.
+        // The cache reset is deliberate every frame: texture creation outside the
+        // draw loops (material binder, FBO setup between frames) can rebind units
+        // without going through BindTexture, and the win we care about is within
+        // a frame anyway.
+        DrawCallsMain = 0;
+        DrawCallsShadowSun = 0;
+        DrawCallsShadowPoint = 0;
+        DrawCallsDepthPrepass = 0;
+        CulledMain = 0;
+        CulledShadow = 0;
+        InvalidateTextureBindCache();
+        (_renderStopwatch ??= new System.Diagnostics.Stopwatch()).Restart();
+
         // Host partition hiding (GlMesh.HiddenPartitionSlots) is applied here, on the GL thread,
         // before any pass draws. A no-op for every mesh whose mask did not change.
         var lodKinds = LodVisibleKinds;
@@ -1551,6 +1652,14 @@ public class GlRenderer : IDisposable
         }
         catch (InvalidOperationException) { }
 
+        // Phase 1 perf: one frustum + culled draw list per frame, shared by the
+        // main passes and the depth prepass. _visibleMain keeps NIF block order
+        // (the blend pass's decal layering reads it); _visibleSorted reorders by
+        // diffuse texture for the opaque/alpha-test passes only.
+        _frameModel = modelMat;
+        var cameraFrustum = Frustum.Extract(viewMatPre * projMatPre);
+        BuildVisibleLists(cameraFrustum);
+
         // Pre-passes (shadow + SSAO) run BEFORE the main FBO is rebound,
         // so we capture the host's bound FBO once and restore at the end.
         // Per-pixel water depth (GlMesh.WaterSceneDepth) needs the opaque scene's depth: the
@@ -1568,14 +1677,21 @@ public class GlRenderer : IDisposable
             GL.GetInteger(GetPName.DrawFramebufferBinding, out hostFbo);
         }
 
-        // Shadow depth pre-pass.
+        // Shadow depth pre-pass. Both shadow passes are skipped entirely when
+        // nothing that feeds them changed since the last frame (lights, mesh
+        // set, transforms, caster state, clip plane) - the depth maps from the
+        // previous frame are still valid. AlwaysRenderShadows bypasses this.
+        ulong shadowSig = ComputeShadowSignature();
+        bool shadowsDirty = AlwaysRenderShadows || !_hasShadowSignature || shadowSig != _shadowSignature;
+        _shadowSignature = shadowSig;
+        _hasShadowSignature = true;
         if (EnableShadows)
         {
             ComputeLightViewProj();
-            RenderShadowDepthPass(ref modelMat);
+            if (shadowsDirty) RenderShadowDepthPass(ref modelMat);
         }
         // Point-light shadow cube maps (PointLight.CastsShadow).
-        RenderPointShadowPasses(ref modelMat);
+        if (shadowsDirty) RenderPointShadowPasses(ref modelMat);
 
         // SSAO depth pre-pass + post-process. Two passes: first renders
         // depth from the camera POV (so basic.frag's screen-space SSAO
@@ -1584,7 +1700,7 @@ public class GlRenderer : IDisposable
         if (EnableAmbientOcclusion)
         {
             RenderDepthPrepass(ref modelMat, ref viewMatPre, ref projMatPre,
-                viewportWidth, viewportHeight);
+                viewportWidth, viewportHeight, cameraFrustum);
             ComputeSsao(ref projMatPre, viewportWidth, viewportHeight);
             BlurSsao(ref projMatPre, viewportWidth, viewportHeight);
         }
@@ -1593,7 +1709,7 @@ public class GlRenderer : IDisposable
             // Alpha-tested shapes count here: a cutout rock or riverbed under the water is what the
             // water's depth is measured to (the SSAO prepass leaves them out for its own reasons).
             RenderDepthPrepass(ref modelMat, ref viewMatPre, ref projMatPre,
-                viewportWidth, viewportHeight, includeAlphaTest: true);
+                viewportWidth, viewportHeight, cameraFrustum, includeAlphaTest: true);
         }
 
         if (needsHostFboRestore)
@@ -1668,28 +1784,21 @@ public class GlRenderer : IDisposable
         if (EnableShadows && _shadowDepthTex != -1)
         {
             _shader.SetMatrix4("u_lightViewProj", ref _lightViewProj);
-            GL.ActiveTexture(TextureUnit.Texture8);
-            GL.BindTexture(TextureTarget.Texture2D, _shadowDepthTex);
-            GL.ActiveTexture(TextureUnit.Texture0);
+            BindTexture2D(8, _shadowDepthTex);
         }
         if (EnableAmbientOcclusion && _ssaoBlurTex != -1)
         {
             // Bind the BLURRED AO map (not the raw _ssaoTex) so the main
             // shader doesn't see the noise-tile pattern.
-            GL.ActiveTexture(TextureUnit.Texture9);
-            GL.BindTexture(TextureTarget.Texture2D, _ssaoBlurTex);
+            BindTexture2D(9, _ssaoBlurTex);
             // Prepass depth for the hair AO gap test in basic.frag.
-            GL.ActiveTexture(TextureUnit.Texture11);
-            GL.BindTexture(TextureTarget.Texture2D, _depthPrepassDepthTex);
-            GL.ActiveTexture(TextureUnit.Texture0);
+            BindTexture2D(11, _depthPrepassDepthTex);
             _shader.SetFloat("u_ssaoHairGap", SsaoHairGap);
         }
         _waterDepthBound = waterDepth && _depthPrepassDepthTex != -1;
         if (_waterDepthBound && !EnableAmbientOcclusion)
         {
-            GL.ActiveTexture(TextureUnit.Texture11);
-            GL.BindTexture(TextureTarget.Texture2D, _depthPrepassDepthTex);
-            GL.ActiveTexture(TextureUnit.Texture0);
+            BindTexture2D(11, _depthPrepassDepthTex);
         }
 
         // Camera matrices
@@ -1725,9 +1834,7 @@ public class GlRenderer : IDisposable
         }
         if (_pointShadowTex != -1 && _pointShadowCount > 0)
         {
-            GL.ActiveTexture(TextureUnit.Texture0 + PointShadowUnit);
-            GL.BindTexture(TextureTarget.TextureCubeMapArray, _pointShadowTex);
-            GL.ActiveTexture(TextureUnit.Texture0);
+            BindTexture(PointShadowUnit, TextureTarget.TextureCubeMapArray, _pointShadowTex);
         }
         _shader.SetMatrix4("u_projection", ref projection);
         // Inverse projection reconstructs view-space depth from the prepass
@@ -1765,10 +1872,12 @@ public class GlRenderer : IDisposable
 
         // Pass 0: Opaque meshes (no alpha test or blend)
         // Over a transparent background, passes 0 and 1 write alpha 1 (coverage).
+        // Draws from _visibleSorted: the frustum-culled set ordered by diffuse
+        // texture, so consecutive draws share texture binds.
         _shader.SetBool("u_opaqueAlpha", TransparentBackground);
         GL.Disable(EnableCap.Blend);
         GL.DepthMask(true);
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleSorted)
         {
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
@@ -1783,7 +1892,7 @@ public class GlRenderer : IDisposable
         // it interprets sub-1.0 diffuse alpha as partial coverage and would
         // wash out shapes whose alpha encodes non-cutout data (e.g. vanilla
         // Khajiit / Argonian heads have alpha < 1 across the whole face).
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleSorted)
         {
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
@@ -1818,9 +1927,11 @@ public class GlRenderer : IDisposable
         // right order once depth-write is re-enabled for the solid ones.
         // (NifSkope's secondPass.alphaSort.) All shapes share the single
         // u_model matrix, so a world-space center distance gives a correct
-        // global ordering.
+        // global ordering. Iterates _visibleMain (NIF order): the decal pass
+        // below depends on that order, and the distance sort re-orders the
+        // non-decals anyway.
         _blendDrawList.Clear();
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleMain)
         {
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
@@ -1844,7 +1955,7 @@ public class GlRenderer : IDisposable
         // fringe). NIF block order is the author-intended layering and is
         // rotation-stable; drawing decals last is safe because they never
         // write depth and sit on opaque geometry that already did.
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleMain)
         {
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
@@ -1909,7 +2020,7 @@ public class GlRenderer : IDisposable
         // HiddenSurfaceDepthBias (pulled toward the camera) is its match tolerance,
         // keeping coincident surfaces from speckling.
         bool anyHiddenTint = false;
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleMain)
         {
             if (mesh.ShouldRender && !mesh.RenderAsWireframeFallback && mesh.HiddenSurfaceTint.HasValue) { anyHiddenTint = true; break; }
         }
@@ -1918,7 +2029,7 @@ public class GlRenderer : IDisposable
             GL.DepthMask(false);
             GL.DepthFunc(DepthFunction.Greater);
             GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
-            foreach (var mesh in _meshes)
+            foreach (var mesh in _visibleMain)
             {
                 if (!mesh.ShouldRender || mesh.RenderAsWireframeFallback || mesh.HiddenSurfaceTint is not { } hiddenTint) continue;
 
@@ -1970,6 +2081,9 @@ public class GlRenderer : IDisposable
         // so they behave like gizmos (always visible through the model).
         if (ShowKeyLightVisualization)
             DrawDirectionalLightArrows(camera, ref view, ref projection);
+
+        LastRenderCpuMs = _renderStopwatch!.Elapsed.TotalMilliseconds;
+        EmitCullingDiagnostic();
     }
 
     /// <summary>
@@ -2178,6 +2292,7 @@ public class GlRenderer : IDisposable
     private void EnsureShadowFbo()
     {
         if (_shadowFbo != -1) return;
+        InvalidateTextureBindCache();
 
         _shadowDepthTex = GL.GenTexture();
         GL.BindTexture(TextureTarget.Texture2D, _shadowDepthTex);
@@ -2228,6 +2343,7 @@ public class GlRenderer : IDisposable
     private void EnsurePointShadowFbo()
     {
         if (_pointShadowFbo != -1) return;
+        InvalidateTextureBindCache();
         _pointShadowTex = GL.GenTexture();
         GL.BindTexture(TextureTarget.TextureCubeMapArray, _pointShadowTex);
         GL.TexImage3D(TextureTarget.TextureCubeMapArray, 0, PixelInternalFormat.DepthComponent24,
@@ -2276,13 +2392,35 @@ public class GlRenderer : IDisposable
             int layer = _pointShadowCount++;
             _pointShadowLayer[i] = layer;
             var pos = Vector3.TransformPosition(pl.Position, model);
-            var proj = Matrix4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1f, PointShadowNear, MathF.Max(pl.Radius * ModelScale, PointShadowNear * 2f));
+            float radius = MathF.Max(pl.Radius * ModelScale, PointShadowNear * 2f);
+            var proj = Matrix4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1f, PointShadowNear, radius);
+            // Phase 1 perf: scope casters to the light's radius sphere once per
+            // light. A dungeon light touches a few dozen meshes, not 4,447 - this
+            // is what turns 6 faces x N meshes into hundreds of draws per frame.
+            // The same caster rules the face passes apply, so a mesh scoped in
+            // here is never rejected again by IsShadowCaster.
+            _shadowCandidates.Clear();
+            float reach = radius;
+            foreach (var mesh in _meshes)
+            {
+                if (!mesh.ShouldRender) continue;
+                if (mesh.RenderAsWireframeFallback) continue;
+                if (!IsShadowCaster(mesh)) continue;
+                if (mesh.CpuPositions is { Length: > 0 })
+                {
+                    var (c, r) = WorldBoundingSphere(mesh, model);
+                    var d = c - pos;
+                    if (d.LengthSquared > (reach + r) * (reach + r)) continue;
+                }
+                _shadowCandidates.Add(mesh);
+            }
             for (int f = 0; f < 6; f++)
             {
                 GL.FramebufferTextureLayer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, _pointShadowTex, 0, layer * 6 + f);
                 GL.Clear(ClearBufferMask.DepthBufferBit);
                 var vp = Matrix4.LookAt(pos, pos + dirs[f], ups[f]) * proj;
-                DrawShadowCasters(ref model, ref vp);
+                var faceFrustum = Frustum.Extract(vp);
+                DrawShadowCasters(ref model, ref vp, faceFrustum, _shadowCandidates);
             }
         }
     }
@@ -2347,12 +2485,17 @@ public class GlRenderer : IDisposable
         GL.BindFramebuffer(FramebufferTarget.Framebuffer, _shadowFbo);
         GL.Viewport(0, 0, ShadowMapSize, ShadowMapSize);
         GL.Clear(ClearBufferMask.DepthBufferBit);
-        DrawShadowCasters(ref model, ref _lightViewProj);
+        var lightFrustum = Frustum.Extract(_lightViewProj);
+        DrawShadowCasters(ref model, ref _lightViewProj, lightFrustum);
     }
 
-    /// <summary>Draws every shadow caster's depth with <paramref name="lightViewProj"/> into the bound
-    /// depth target (the sun's map or one point-light cube face).</summary>
-    private void DrawShadowCasters(ref Matrix4 model, ref Matrix4 lightViewProj)
+    /// <summary>Draws shadow casters' depth with <paramref name="lightViewProj"/> into the bound
+    /// depth target (the sun's map or one point-light cube face). <paramref name="frustum"/>
+    /// culls per mesh against this face's light frustum; <paramref name="candidates"/>
+    /// replaces the full mesh list when the caller already scoped casters (point lights:
+    /// radius-sphere test once per light, then this per-face frustum test).</summary>
+    private void DrawShadowCasters(ref Matrix4 model, ref Matrix4 lightViewProj,
+        Vector4[]? frustum = null, List<GlMesh>? candidates = null)
     {
         if (_shadowShader == null) return;
 
@@ -2367,31 +2510,24 @@ public class GlRenderer : IDisposable
         _shadowShader.SetMatrix4("u_lightViewProj", ref lightViewProj);
         BeginClipPass(_shadowShader);
 
-        foreach (var mesh in _meshes)
+        var source = candidates ?? _meshes;
+        foreach (var mesh in source)
         {
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
-            // Pure alpha-blend shapes (no alpha-test bit) don't cast useful
-            // shadows; their cast would just be a soft amorphous blob.
-            if (mesh.HasAlphaBlend && !mesh.UseAlphaTest) continue;
-            // Eyes are inside the head — their cast shadow would always be
-            // self-occluding noise. Skip.
-            if (mesh.IsEye) continue;
-            // Effect shapes (flames, smoke, light shafts) cast no shadow in the engine.
-            if (mesh.IsEffectShader) continue;
-            // Grass receives sun shadows but casts none in the engine.
-            if (mesh.IsGrass) continue;
-            // Strategy A: optionally drop hair as a caster so bangs don't
-            // throw a hard shadow onto the forehead.
-            if (ExcludeHairShadowCaster && mesh.IsHairTintShader) continue;
+            if (!IsShadowCaster(mesh)) continue;
+            if (frustum != null)
+            {
+                var (center, radius) = WorldBoundingSphere(mesh, model);
+                if (!Frustum.Contains(frustum, center, radius)) { CulledShadow++; continue; }
+            }
 
             _shadowShader.SetBool("use_alpha_test", mesh.UseAlphaTest);
             _shadowShader.SetFloat("alpha_threshold", mesh.AlphaThreshold);
             _shadowShader.SetFloat("material_alpha", mesh.MaterialAlpha);
             if (mesh.UseAlphaTest)
             {
-                GL.ActiveTexture(TextureUnit.Texture0);
-                GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
+                BindTexture2D(0, mesh.DiffuseTexture);
             }
 
             ApplyMeshModel(_shadowShader!, mesh, model);
@@ -2399,6 +2535,8 @@ public class GlRenderer : IDisposable
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
+            if (candidates != null) DrawCallsShadowPoint++;
+            else DrawCallsShadowSun++;
         }
 
         GL.BindVertexArray(0);
@@ -2515,6 +2653,8 @@ public class GlRenderer : IDisposable
         if (_skyTextures.TryGetValue(path, out int t)) return t;
         t = sky.LoadTexture(path) ?? 0;
         _skyTextures[path] = t;
+        // The loader bound the new texture to the active unit behind the cache's back.
+        InvalidateTextureBindCache();
         return t;
     }
 
@@ -2522,6 +2662,7 @@ public class GlRenderer : IDisposable
     {
         if (_skyFboSize == (width, height) && _skyFbo != -1) return true;
         DestroySkyFbo();
+        InvalidateTextureBindCache();
         _skyTex = GL.GenTexture();
         GL.BindTexture(TextureTarget.Texture2D, _skyTex);
         GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba16f, width, height, 0, PixelFormat.Rgba, PixelType.HalfFloat, IntPtr.Zero);
@@ -2581,8 +2722,7 @@ public class GlRenderer : IDisposable
         GL.Disable(EnableCap.Blend);
         if (srgbWas) GL.Enable(EnableCap.FramebufferSrgb);
         _skyCompositeShader.Use();
-        GL.ActiveTexture(TextureUnit.Texture0);
-        GL.BindTexture(TextureTarget.Texture2D, _skyTex);
+        BindTexture2D(0, _skyTex);
         _skyCompositeShader.SetInt("u_sky", 0);
         _skyCompositeShader.SetBool("u_imageSpaceEnabled", ImageSpace is not null);
         if (ImageSpace is { } isf)
@@ -2646,11 +2786,7 @@ public class GlRenderer : IDisposable
         GL.ActiveTexture(TextureUnit.Texture0);
     }
 
-    private static void BindSkyUnit(int unit, int texture)
-    {
-        GL.ActiveTexture(TextureUnit.Texture0 + unit);
-        GL.BindTexture(TextureTarget.Texture2D, texture);
-    }
+    private void BindSkyUnit(int unit, int texture) => BindTexture2D(unit, texture);
 
     // Cloud cards (SkySettings.CloudCards) in one vertex / index buffer: position (3), uv (2), alpha (1).
     private int _skyCardVao = -1, _skyCardVbo = -1, _skyCardEbo = -1;
@@ -2785,6 +2921,7 @@ public class GlRenderer : IDisposable
         if (_bloomFboSize == (width, height) && _bloomSceneFbo != -1) return true;
 
         DestroyBloomFbos();
+        InvalidateTextureBindCache();
 
         _bloomSceneFbo = CreateBloomTarget(width, height, out _bloomSceneTex);
         _bloomFboA = CreateBloomTarget(width, height, out _bloomTexA);
@@ -2884,7 +3021,7 @@ public class GlRenderer : IDisposable
         _bloomShader.SetInt("u_pass", 0);
         _bloomShader.SetFloat("u_threshold", BloomThreshold);
         _bloomShader.SetFloat("u_softKnee", BloomSoftKnee);
-        GL.BindTexture(TextureTarget.Texture2D, _bloomSceneTex);
+        BindTexture2D(0, _bloomSceneTex);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
 
         // 3) Separable Gaussian, two iterations (H,V,H,V) ping-ponging A<->B.
@@ -2895,13 +3032,13 @@ public class GlRenderer : IDisposable
             // Horizontal: A -> B
             GL.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFboB);
             _bloomShader.SetVector2("u_direction", tx, 0f);
-            GL.BindTexture(TextureTarget.Texture2D, _bloomTexA);
+            BindTexture2D(0, _bloomTexA);
             GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
 
             // Vertical: B -> A
             GL.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFboA);
             _bloomShader.SetVector2("u_direction", 0f, ty);
-            GL.BindTexture(TextureTarget.Texture2D, _bloomTexB);
+            BindTexture2D(0, _bloomTexB);
             GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
         }
 
@@ -2912,14 +3049,14 @@ public class GlRenderer : IDisposable
         GL.BlendFunc(BlendingFactor.One, BlendingFactor.One);
         _bloomShader.SetInt("u_pass", 2);
         _bloomShader.SetFloat("u_intensity", BloomIntensity);
-        GL.BindTexture(TextureTarget.Texture2D, _bloomTexA);
+        BindTexture2D(0, _bloomTexA);
         GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
 
         // Restore state for the overlay draws that follow (matches the
         // post-alpha-blend state in Render(): depth on, blend off, depth-write
         // on, and sRGB encoding back on since tone-mapping is enabled here).
         GL.BindVertexArray(0);
-        GL.BindTexture(TextureTarget.Texture2D, 0);
+        BindTexture2D(0, 0);
         GL.Disable(EnableCap.Blend);
         GL.Enable(EnableCap.DepthTest);
         GL.DepthMask(true);
@@ -2936,6 +3073,7 @@ public class GlRenderer : IDisposable
 
         // Tear down existing resources before reallocating.
         DestroySsaoFbos();
+        InvalidateTextureBindCache();
 
         // Depth prepass texture: depth-only single-sample so SSAO can
         // sample it with bilinear filtering.
@@ -3059,7 +3197,7 @@ public class GlRenderer : IDisposable
     /// AO is consistent with the visible silhouette. Caller must
     /// restore the previously bound FBO + viewport.</summary>
     private void RenderDepthPrepass(ref Matrix4 model, ref Matrix4 view, ref Matrix4 projection,
-        int width, int height, bool includeAlphaTest = false)
+        int width, int height, Vector4[]? frustum = null, bool includeAlphaTest = false)
     {
         if (_depthOnlyShader == null) return;
         EnsureSsaoFbos(width, height);
@@ -3116,14 +3254,14 @@ public class GlRenderer : IDisposable
             // only this SSAO depth prepass excludes it.
             // (includeAlphaTest: the water-depth prepass keeps alpha-tested shapes, with their discard.)
             if (mesh.HasAlphaBlend || (mesh.UseAlphaTest && !includeAlphaTest)) continue;
+            if (frustum != null && !IsMeshInFrustum(mesh, frustum)) continue;
 
             _depthOnlyShader.SetBool("use_alpha_test", mesh.UseAlphaTest);
             _depthOnlyShader.SetFloat("alpha_threshold", mesh.AlphaThreshold);
             _depthOnlyShader.SetFloat("material_alpha", mesh.MaterialAlpha);
             if (mesh.UseAlphaTest)
             {
-                GL.ActiveTexture(TextureUnit.Texture0);
-                GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
+                BindTexture2D(0, mesh.DiffuseTexture);
             }
 
             ApplyMeshModel(_depthOnlyShader!, mesh, model);
@@ -3131,6 +3269,7 @@ public class GlRenderer : IDisposable
             GL.BindVertexArray(mesh.Vao);
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
+            DrawCallsDepthPrepass++;
         }
         GL.BindVertexArray(0);
         // Must be cleared before ComputeSsao / BlurSsao, whose full-screen quad
@@ -3157,12 +3296,9 @@ public class GlRenderer : IDisposable
         _ssaoShader.Use();
 
         // Bind depth (unit 0), normal G-buffer (unit 1), noise (unit 2).
-        GL.ActiveTexture(TextureUnit.Texture0);
-        GL.BindTexture(TextureTarget.Texture2D, _depthPrepassDepthTex);
-        GL.ActiveTexture(TextureUnit.Texture1);
-        GL.BindTexture(TextureTarget.Texture2D, _depthPrepassNormalTex);
-        GL.ActiveTexture(TextureUnit.Texture2);
-        GL.BindTexture(TextureTarget.Texture2D, _ssaoNoiseTex);
+        BindTexture2D(0, _depthPrepassDepthTex);
+        BindTexture2D(1, _depthPrepassNormalTex);
+        BindTexture2D(2, _ssaoNoiseTex);
 
         var invProj = projection.Inverted();
         _ssaoShader.SetMatrix4("u_projection", ref projection);
@@ -3217,10 +3353,8 @@ public class GlRenderer : IDisposable
         _ssaoBlurShader.SetMatrix4("u_invProjection", ref invProj);
         _ssaoBlurShader.SetFloat("u_depthThreshold", SsaoThickness);
         // depth G-buffer on unit 1 for the depth-similarity test.
-        GL.ActiveTexture(TextureUnit.Texture1);
-        GL.BindTexture(TextureTarget.Texture2D, _depthPrepassDepthTex);
-        GL.ActiveTexture(TextureUnit.Texture0);
-        GL.BindTexture(TextureTarget.Texture2D, _ssaoTex);
+        BindTexture2D(1, _depthPrepassDepthTex);
+        BindTexture2D(0, _ssaoTex);
 
         GL.Disable(EnableCap.DepthTest);
         GL.BindVertexArray(_ssaoFullscreenVao);
@@ -3241,12 +3375,13 @@ public class GlRenderer : IDisposable
     {
         if (_wireframeShader == null) return;
 
-        // Early exit if nothing wants wireframe — typical case.
+        // Early exit if nothing wants wireframe — typical case. Reads the
+        // frustum-culled list: off-screen meshes need no wireframe either.
         bool any = false;
-        for (int i = 0; i < _meshes.Count; i++)
+        for (int i = 0; i < _visibleMain.Count; i++)
         {
-            if (!_meshes[i].ShouldRender || _meshes[i].IsGrass) continue;
-            if (_meshes[i].ShowWireframe || _meshes[i].RenderAsWireframeFallback)
+            if (!_visibleMain[i].ShouldRender || _visibleMain[i].IsGrass) continue;
+            if (_visibleMain[i].ShowWireframe || _visibleMain[i].RenderAsWireframeFallback)
             { any = true; break; }
         }
         if (!any) return;
@@ -3274,7 +3409,7 @@ public class GlRenderer : IDisposable
         float curR = WireframeColor.X, curG = WireframeColor.Y, curB = WireframeColor.Z;
         _wireframeShader.SetVector3("u_color", curR, curG, curB);
 
-        foreach (var mesh in _meshes)
+        foreach (var mesh in _visibleMain)
         {
             if (!mesh.ShouldRender || mesh.IsGrass) continue;   // instanced: not drawn by the wireframe shader
             bool wantFallback = mesh.RenderAsWireframeFallback;
@@ -3667,6 +3802,152 @@ public class GlRenderer : IDisposable
     private object? _modelOverriddenOn;
     private Matrix4 _frameModel = Matrix4.Identity;
 
+    /// <summary>World-space bounding sphere of a mesh under the frame's model matrix:
+    /// the local sphere's center transformed by <c>ModelTransform * model</c>, with the
+    /// radius scaled by the transform's largest basis-vector length (conservative for
+    /// non-uniform placement transforms; <paramref name="model"/> is a uniform scale).</summary>
+    private static (Vector3 Center, float Radius) WorldBoundingSphere(GlMesh mesh, Matrix4 model)
+    {
+        var (lc, lr) = mesh.LocalBoundingSphere;
+        var effective = mesh.ModelTransform is { } placement ? placement * model : model;
+        var center = Vector3.TransformPosition(new Vector3(lc.X, lc.Y, lc.Z), effective);
+        var scale = effective.ExtractScale();
+        float maxScale = MathF.Max(scale.X, MathF.Max(scale.Y, scale.Z));
+        return (center, lr * maxScale);
+    }
+
+    /// <summary>Builds the per-frame culled draw lists from the camera frustum.
+    /// <see cref="_visibleMain"/> preserves NIF block order (the alpha-blend pass's
+    /// decal layering depends on it); <see cref="_visibleSorted"/> is the same set
+    /// stably reordered by diffuse texture for the opaque/alpha-test passes, where
+    /// draw order is depth-resolved anyway and consecutive same-texture meshes share
+    /// binds. Meshes without CPU positions (no bounds known) and instanced grass
+    /// (per-instance culling is a later phase) always draw.</summary>
+    private void BuildVisibleLists(Vector4[] frustum)
+    {
+        _visibleMain.Clear();
+        _visibleSorted.Clear();
+        foreach (var mesh in _meshes)
+        {
+            if (!mesh.ShouldRender) continue;
+            if (!IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
+            _visibleMain.Add(mesh);
+        }
+        _visibleSorted.AddRange(_visibleMain);
+        // Stable sort: NIF order preserved within one texture.
+        _visibleSorted.Sort(static (a, b) => a.DiffuseTexture.CompareTo(b.DiffuseTexture));
+    }
+
+    private bool IsMeshInFrustum(GlMesh mesh, Vector4[] frustum)
+    {
+        if (mesh.IsGrass) return true;
+        if (mesh.CpuPositions is not { Length: > 0 }) return true;
+        var (center, radius) = WorldBoundingSphere(mesh, _frameModel);
+        return Frustum.Contains(frustum, center, radius);
+    }
+
+    /// <summary>The engine's shadow-caster rules, shared by the sun pass and the
+    /// point-light cube faces (and by the per-light radius scoping, which must not
+    /// admit a mesh the face passes would reject).</summary>
+    private bool IsShadowCaster(GlMesh mesh)
+    {
+        // Pure alpha-blend shapes (no alpha-test bit) don't cast useful
+        // shadows; their cast would just be a soft amorphous blob.
+        if (mesh.HasAlphaBlend && !mesh.UseAlphaTest) return false;
+        // Eyes are inside the head — their cast shadow would always be
+        // self-occluding noise. Skip.
+        if (mesh.IsEye) return false;
+        // Effect shapes (flames, smoke, light shafts) cast no shadow in the engine.
+        if (mesh.IsEffectShader) return false;
+        // Grass receives sun shadows but casts none in the engine.
+        if (mesh.IsGrass) return false;
+        // Strategy A: optionally drop hair as a caster so bangs don't
+        // throw a hard shadow onto the forehead.
+        if (ExcludeHairShadowCaster && mesh.IsHairTintShader) return false;
+        return true;
+    }
+
+    /// <summary>Hashes everything the shadow depth passes read: the mesh set with each
+    /// mesh's transform and caster-relevant render state, the sun's parameters, the
+    /// shadow frustum settings, the clip plane, and the point lights. A frame whose
+    /// hash matches the previous one reuses both shadow maps untouched. O(meshes) with
+    /// cheap field reads - microseconds at 4,447 meshes, versus thousands of draw calls
+    /// saved.</summary>
+    private ulong ComputeShadowSignature()
+    {
+        ulong h = 14695981039346656037UL;
+        h = Mix(h, (ulong)_meshListVersion);
+        h = Mix(h, BitConverter.SingleToUInt32Bits(ModelScale));
+        h = Mix(h, EnableShadows ? 1UL : 0UL);
+        h = Mix(h, ClipEnabled ? 1UL : 0UL);
+        h = Mix(h, (ulong)ClipPlane.X.GetHashCode());
+        h = Mix(h, (ulong)ClipPlane.Y.GetHashCode());
+        h = Mix(h, (ulong)ClipPlane.Z.GetHashCode());
+        h = Mix(h, (ulong)ClipPlane.W.GetHashCode());
+        var sun = Lights[1];
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Direction.X));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Direction.Y));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Direction.Z));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Color.X));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Color.Y));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Color.Z));
+        h = Mix(h, BitConverter.SingleToUInt32Bits(sun.Intensity));
+        h = Mix(h, ShadowBounds is { } b ? (ulong)b.GetHashCode() : 0UL);
+        h = Mix(h, TightShadowFrustum ? 1UL : 0UL);
+        h = Mix(h, BitConverter.SingleToUInt32Bits(ShadowFrustumRadius));
+        h = Mix(h, ExcludeHairShadowCaster ? 1UL : 0UL);
+        foreach (var mesh in _meshes)
+        {
+            h = Mix(h, (ulong)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(mesh));
+            h = Mix(h, (ulong)(mesh.ModelTransform?.GetHashCode() ?? 0));
+            // Caster-relevant state the depth passes branch on. Visibility
+            // (ShouldRender) matters: hiding a mesh must retire its shadow.
+            int bits = (mesh.ShouldRender ? 1 : 0)
+                | (mesh.UseAlphaTest ? 2 : 0)
+                | (mesh.IsEye ? 4 : 0)
+                | (mesh.IsEffectShader ? 8 : 0)
+                | (mesh.IsGrass ? 16 : 0)
+                | (mesh.RenderAsWireframeFallback ? 32 : 0)
+                | (mesh.IsHairTintShader ? 64 : 0);
+            h = Mix(h, (ulong)bits);
+            h = Mix(h, BitConverter.SingleToUInt32Bits(mesh.AlphaThreshold));
+            h = Mix(h, BitConverter.SingleToUInt32Bits(mesh.MaterialAlpha));
+        }
+        int n = Math.Min(PointLights.Count, MaxPointLights);
+        for (int i = 0; i < n; i++)
+        {
+            var pl = PointLights[i];
+            h = Mix(h, BitConverter.SingleToUInt32Bits(pl.Position.X));
+            h = Mix(h, BitConverter.SingleToUInt32Bits(pl.Position.Y));
+            h = Mix(h, BitConverter.SingleToUInt32Bits(pl.Position.Z));
+            h = Mix(h, BitConverter.SingleToUInt32Bits(pl.Radius));
+            h = Mix(h, pl.CastsShadow ? 1UL : 0UL);
+        }
+        return h;
+    }
+
+    private static ulong Mix(ulong h, ulong v) => (h ^ v) * 1099511628211UL;
+
+    // Once-per-render-lifetime guard for the culling summary, like the GL-state and
+    // draw-list dumps: the live preview's continuous loop would otherwise spam it.
+    // Re-armed when the host re-binds DiagnosticLog.
+    private bool _cullingLogged;
+
+    /// <summary>One-shot per-capture summary of the Phase 1 counters: draws and culls
+    /// per pass family, plus the CPU frame time. Lets a capture file show the draw-call
+    /// collapse without a live debugger.</summary>
+    private void EmitCullingDiagnostic()
+    {
+        var sink = DiagnosticLog;
+        if (sink == null || _cullingLogged) return;
+        _cullingLogged = true;
+        sink(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"[GlRenderer] culling: main draws {DrawCallsMain} (culled {CulledMain}), " +
+            $"sun shadow draws {DrawCallsShadowSun}, point shadow draws {DrawCallsShadowPoint} " +
+            $"(culled {CulledShadow}), depth prepass draws {DrawCallsDepthPrepass}, " +
+            $"render CPU {LastRenderCpuMs:0.00} ms, meshes {_meshes.Count}"));
+    }
+
     /// <summary>
     /// World-space squared distance from the camera eye to a mesh's model-local
     /// centroid (transformed by its placement and the shared u_model matrix). Used to sort the
@@ -3709,40 +3990,28 @@ public class GlRenderer : IDisposable
     {
         if (_shader == null) return;
 
-        // Bind textures
-        GL.ActiveTexture(TextureUnit.Texture0);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.DiffuseTexture);
-        GL.ActiveTexture(TextureUnit.Texture1);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.NormalTexture);
-        GL.ActiveTexture(TextureUnit.Texture2);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.SkinTexture);
-        GL.ActiveTexture(TextureUnit.Texture3);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.SpecularTexture);
-        GL.ActiveTexture(TextureUnit.Texture4);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.FaceTintTexture);
-        GL.ActiveTexture(TextureUnit.Texture5);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.DetailTexture);
+        // Bind textures (through the per-unit cache: a mesh whose textures are
+        // already bound - common after the texture sort - costs no GL calls here).
+        BindTexture2D(0, mesh.DiffuseTexture);
+        BindTexture2D(1, mesh.NormalTexture);
+        BindTexture2D(2, mesh.SkinTexture);
+        BindTexture2D(3, mesh.SpecularTexture);
+        BindTexture2D(4, mesh.FaceTintTexture);
+        BindTexture2D(5, mesh.DetailTexture);
         // Envmap dual binding: unit 6 is samplerCube, unit 10 is sampler2D.
         // Whichever path the mesh isn't using gets a neutral binding (default
         // black cubemap or texture 0) so both sampler uniforms stay valid.
-        GL.ActiveTexture(TextureUnit.Texture6);
-        if (mesh.HasEnvironmentMap && !mesh.IsEnvMap2D && mesh.EnvMapTexture != 0)
-            GL.BindTexture(TextureTarget.TextureCubeMap, mesh.EnvMapTexture);
-        else
-            GL.BindTexture(TextureTarget.TextureCubeMap, _defaultBlackCubemap);
-        GL.ActiveTexture(TextureUnit.Texture7);
-        GL.BindTexture(TextureTarget.Texture2D, mesh.EnvMaskTexture);
-        GL.ActiveTexture(TextureUnit.Texture10);
-        if (mesh.HasEnvironmentMap && mesh.IsEnvMap2D && mesh.EnvMapTexture != 0)
-            GL.BindTexture(TextureTarget.Texture2D, mesh.EnvMapTexture);
-        else
-            GL.BindTexture(TextureTarget.Texture2D, 0);
-        GL.ActiveTexture(TextureUnit.Texture12);
+        BindTexture(6, TextureTarget.TextureCubeMap,
+            mesh.HasEnvironmentMap && !mesh.IsEnvMap2D && mesh.EnvMapTexture != 0
+                ? mesh.EnvMapTexture : _defaultBlackCubemap);
+        BindTexture2D(7, mesh.EnvMaskTexture);
+        BindTexture2D(10,
+            mesh.HasEnvironmentMap && mesh.IsEnvMap2D && mesh.EnvMapTexture != 0
+                ? mesh.EnvMapTexture : 0);
         // Unit 12 is the glow map, or an effect shape's greyscale palette (never both).
-        GL.BindTexture(TextureTarget.Texture2D, mesh.IsEffectShader ? mesh.EffectGreyscaleTexture
-                                               : mesh.HasGlowMap ? mesh.GlowTexture : 0);
-        GL.ActiveTexture(TextureUnit.Texture13);
-        GL.BindTexture(TextureTarget.Texture2D, 0);
+        BindTexture2D(12, mesh.IsEffectShader ? mesh.EffectGreyscaleTexture
+                              : mesh.HasGlowMap ? mesh.GlowTexture : 0);
+        BindTexture2D(13, 0);
 
         // Terrain: bind the layer diffuses over the units the terrain draw doesn't otherwise read.
         _shader.SetBool("u_isTerrain", mesh.IsTerrain);
@@ -3756,14 +4025,12 @@ public class GlRenderer : IDisposable
             int h = mesh.TerrainLayerNormalTextures[i];
             if (h == 0) continue;
             normalMask |= 1 << i;
-            GL.ActiveTexture(TextureUnit.Texture0 + TerrainLayerNormalFirstUnit + i);
-            GL.BindTexture(TextureTarget.Texture2D, h);
+            BindTexture2D(TerrainLayerNormalFirstUnit + i, h);
         }
         _shader.SetInt("u_terrainLayerNormalMask", normalMask);
         for (int i = 0; i < layerCount; i++)
         {
-            GL.ActiveTexture(TextureUnit.Texture0 + TerrainLayerUnits[i]);
-            GL.BindTexture(TextureTarget.Texture2D, mesh.TerrainLayerTextures[i]);
+            BindTexture2D(TerrainLayerUnits[i], mesh.TerrainLayerTextures[i]);
         }
 
         // Water: the per-vertex sky reflection (basic.vert).
@@ -3834,15 +4101,12 @@ public class GlRenderer : IDisposable
         _shader.SetBool("u_lodHasNoise", lodNoise);
         if (lodNoise)
         {
-            GL.ActiveTexture(TextureUnit.Texture0 + TerrainLayerNormalFirstUnit);
-            GL.BindTexture(TextureTarget.Texture2D, mesh.LodNoiseTexture);
+            BindTexture2D(TerrainLayerNormalFirstUnit, mesh.LodNoiseTexture);
         }
         if (projected)
         {
-            GL.ActiveTexture(TextureUnit.Texture0 + TerrainLayerNormalFirstUnit);
-            GL.BindTexture(TextureTarget.Texture2D, mesh.ProjectedNoiseTexture);
-            GL.ActiveTexture(TextureUnit.Texture0 + TerrainLayerNormalFirstUnit + 1);
-            GL.BindTexture(TextureTarget.Texture2D, mesh.ProjectedDiffuseTexture);
+            BindTexture2D(TerrainLayerNormalFirstUnit, mesh.ProjectedNoiseTexture);
+            BindTexture2D(TerrainLayerNormalFirstUnit + 1, mesh.ProjectedDiffuseTexture);
             var pd = mesh.ProjectedDirection;
             _shader.SetVector3("u_projectedDir", pd.X, pd.Y, pd.Z);
             var pp = mesh.ProjectedParams;
@@ -3957,12 +4221,18 @@ public class GlRenderer : IDisposable
         if (mesh.IsGrass && mesh.InstanceVbo != 0)
         {
             if (mesh.InstanceCount > 0)
+            {
                 GL.DrawElementsInstanced(PrimitiveType.Triangles, mesh.IndexCount,
                     DrawElementsType.UnsignedInt, IntPtr.Zero, mesh.InstanceCount);
+                DrawCallsMain++;
+            }
         }
         else
+        {
             GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
                 DrawElementsType.UnsignedInt, 0);
+            DrawCallsMain++;
+        }
         GL.BindVertexArray(0);
 
         // Restore culling default
@@ -4172,6 +4442,9 @@ public class GlRenderer : IDisposable
         if (!_disposed)
         {
             ClearMeshes();
+            // The mesh list is gone; reset the shadow dirty tracker with it (the
+            // disposal symmetry test requires every _-prefixed int field named here).
+            _meshListVersion = 0;
             _shader?.Dispose();
             _debugShader?.Dispose();
             _vertexColorShader?.Dispose();
@@ -4292,6 +4565,14 @@ public class GlRenderer : IDisposable
         _debugVbo = 0;
         _vertexColorVao = 0;
         _vertexColorVbo = 0;
+        // Context death invalidates every cached GL-side value: the texture-bind
+        // cache (stale names would suppress needed rebinds) and the shadow dirty
+        // signature (the depth textures are gone, so the next frame must re-render).
+        InvalidateTextureBindCache();
+        _hasShadowSignature = false;
+        // Not a GL handle, but the mesh set is gone: the next frame must re-render
+        // shadows from scratch, and the disposal symmetry test tracks this field too.
+        _meshListVersion = 0;
         // Created once in Initialize() and deleted in Dispose(). It was missing here, so after a
         // context death the field kept a stale texture name: a later Dispose would then issue
         // GL.DeleteTexture on it in the NEW context, destroying whatever texture had been handed
