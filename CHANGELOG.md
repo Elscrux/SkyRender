@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added (Phase 2: asynchronous texture uploads)
+
+- PBO-staged texture uploads (`Gl/GlPixelTransferRing.cs`): a fence-recycled ring of
+  pixel-unpack buffers carries upload payloads to the GPU asynchronously, so the loading
+  thread reads/decodes the next asset while the transfer completes. The compressed-DDS path
+  stages its whole mip chain in one copy and its per-mip driver-retention query (a pipeline
+  sync per level) now runs only for a format's first upload. Upload phase ~10% faster on
+  Riverwood 3×3+LOD (interleaved A/B); rendered output pixel-identical to the direct path.
+  `SKYRENDER_NO_PBO=1` forces the direct path; payloads under 64 KB and PBO allocation
+  failures fall back to it automatically.
+
 ### Added (Phase 2: multi-draw indirect)
 
 - Multi-draw indirect batching for the opaque and alpha-test passes (GL 4.3+; see

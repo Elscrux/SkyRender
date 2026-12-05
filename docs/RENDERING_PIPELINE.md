@@ -1911,6 +1911,36 @@ terrain, grass and LOD-cell meshes are not pooled). Blend/tint passes stay per-m
   introduced relative to NIF order — both orderings are valid rasterizations; neither is "the"
   answer at quantized-equal depth.
 
+### Asynchronous texture uploads (PBO staging)
+
+`Gl/GlPixelTransferRing.cs` stages texture uploads through a ring of pixel-unpack buffer
+objects with fence recycling: `TryStage` copies the bytes into a PBO, the texture call reads
+its data from the PBO (the driver queues the DMA and returns immediately), and `Finish`
+records a fence so the slot is only refilled once the GPU has consumed it. With client-memory
+pointers every upload copies synchronously; staging lets the loading thread go on to read and
+decode the next asset while the transfer completes. Context-local, GL thread only; a bound
+unpack PBO turns every later client-pointer upload into an offset read, so `Finish` (which
+unbinds) runs in a `finally`.
+
+- **Compressed DDS path** (`GlCompressedTexture.Upload`): the whole mip chain is one
+  contiguous staging copy; each level's `CompressedTexImage2D` reads its slice of the PBO.
+  The per-mip driver-retention query (`GetTexLevelParameter` — a pipeline sync per level)
+  now runs only for a format's first upload: the driver behaviour it guards is per format,
+  not per texture.
+- **Decoded RGBA path and cubemaps** (`GlTextureManager`): mip 0 (or all six faces, one
+  contiguous copy) stages through the ring; `GenerateMipmap` stays GPU-side.
+- **Gate and fallback**: PBOs and fence syncs are core GL 3.3, so there is no version gate —
+  `SKYRENDER_NO_PBO=1` forces the direct path (A/B measurement), payloads under 64 KB go
+  direct (a PBO round trip costs more than the copy), and a `GL_OUT_OF_MEMORY` while
+  allocating a PBO deactivates the ring for the context's life, leaving the direct path's
+  per-upload OOM handling in charge.
+- **Measured** (Riverwood 3×3+LOD, GTX 1070 Ti, interleaved runs): the upload phase drops
+  ~0.5–1 s of ~6–7 s (~10%, decoded-texture mode; 3/3 interleaved wins). The upload phase is
+  dominated by driver-side texture processing (mipmap generation, format handling) and mesh
+  uploads, which staging does not remove — the larger remaining win is overlapping the
+  6–9 s asset read/decode phase with uploads (threading, a separate item). Rendered output is
+  pixel-identical to the direct path (0.0000% diff).
+
 ### Context capabilities
 
 `Gl/GlCapabilities.cs` queries the current context once (`Refresh`, called by

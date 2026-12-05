@@ -125,12 +125,20 @@ it; the tool's word is not enough.
   - Parity: 0.0000% vs the per-mesh path at unambiguous depth; at ~11k-unit view distances ~1%
     of pixels differ on depth-quantized coincident alpha-tested surfaces (LEQUAL + draw
     reordering — same class as the Phase 1 texture sort's reordering vs NIF order).
-- **Open (Phase 2):** bindless textures (4.4+), persistent-mapped per-frame buffers, PBO async
-  texture streaming, compute-based culling feeding MDI. The Phase 1 per-mesh path stays as the
-  fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps, cell load time measurably
-  down. Compatibility rule: every fast path is runtime-gated per feature (version AND extension
-  flags via `GlCapabilities`) and must render pixel-identical to the GL 3.3 fallback — a 4.3
-  card gets MDI but not bindless; older cards keep today's path.
+- **Shipped (Phase 2, 2026-12-05):** PBO-staged asynchronous texture uploads
+  (`Gl/GlPixelTransferRing.cs`; see `docs/RENDERING_PIPELINE.md` "Asynchronous texture
+  uploads"). Fence-recycled pixel-unpack ring; the compressed path's per-mip
+  `GetTexLevelParameter` sync now runs only for a format's first upload. Upload phase
+  ~10% faster on Riverwood (interleaved A/B); rendered output pixel-identical. The upload
+  phase's remaining cost is driver-side mipmap generation/format handling and mesh uploads;
+  the bigger remaining load-time win is overlapping the 6–9 s read/decode phase with uploads.
+- **Open (Phase 2):** bindless textures (4.4+), persistent-mapped per-frame buffers,
+  compute-based culling feeding MDI, read/decode–upload overlap (threading). The Phase 1
+  per-mesh path stays as the fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps,
+  cell load time measurably down. Compatibility rule: every fast path is runtime-gated per
+  feature (version AND extension flags via `GlCapabilities`) and must render pixel-identical
+  to the GL 3.3 fallback — a 4.3 card gets MDI but not bindless; older cards keep today's
+  path.
 - **Observed (2026-12-05, unresolved):** run-to-run lighting nondeterminism at some Alftand01
   cameras: the same build flips between a fully-lit state and a state where large areas render
   pure black (unlit — point-light contribution missing), ~93% of pixels differing. Both the

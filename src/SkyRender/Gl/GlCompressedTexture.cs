@@ -31,7 +31,9 @@ internal sealed class GlCompressedTexture
         };
     }
 
-    internal int Upload(CompressedDds dds, out long storedBytes)
+    private readonly HashSet<DdsBlockFormat> _verifiedFormats = new();
+
+    internal int Upload(CompressedDds dds, out long storedBytes, GlPixelTransferRing? ring = null)
     {
         // Linear formats intentionally ignore the sRGB *label*: the existing
         // shader performs its own color conversion, and normal maps use raw values.
@@ -47,24 +49,44 @@ internal sealed class GlCompressedTexture
         try
         {
             GL.BindTexture(TextureTarget.Texture2D, handle);
-            var pin = GCHandle.Alloc(dds.Blocks, GCHandleType.Pinned);
-            try
+            // The per-mip retention query below forces a pipeline sync per level; the
+            // driver behaviour it guards (dropping DDS blocks) is per format, not per
+            // texture, so verify the first upload of each format and trust it after.
+            bool verify = _verifiedFormats.Add(dds.Format);
+            if (ring is { Active: true } && ring.TryStage(dds.Blocks, out int pbo))
             {
-                for (int level = 0; level < dds.Mips.Count; level++)
+                // The whole mip chain is one contiguous staging copy; each level's
+                // CompressedTexImage2D reads its slice of the PBO asynchronously.
+                try
                 {
-                    var mip = dds.Mips[level];
-                    GL.CompressedTexImage2D(TextureTarget.Texture2D, level, format,
-                        mip.Width, mip.Height, 0, mip.Length, IntPtr.Add(pin.AddrOfPinnedObject(), mip.Offset));
-                    CheckError("compressed upload");
-                    GL.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureCompressed, out int compressed);
-                    GL.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureCompressedImageSize, out int bytes);
-                    CheckError("compressed storage query");
-                    if (compressed != 1 || bytes != mip.Length)
-                        throw new InvalidOperationException($"Driver did not retain DDS blocks at mip {level}: compressed={compressed}, bytes={bytes}");
-                    storedBytes += bytes;
+                    for (int level = 0; level < dds.Mips.Count; level++)
+                    {
+                        var mip = dds.Mips[level];
+                        GL.CompressedTexImage2D(TextureTarget.Texture2D, level, format,
+                            mip.Width, mip.Height, 0, mip.Length, (IntPtr)mip.Offset);
+                        CheckError("compressed upload");
+                        if (verify) VerifyMipRetained(dds, level, ref storedBytes);
+                        else storedBytes += mip.Length;
+                    }
                 }
+                finally { ring.Finish(); }
             }
-            finally { pin.Free(); }
+            else
+            {
+                var pin = GCHandle.Alloc(dds.Blocks, GCHandleType.Pinned);
+                try
+                {
+                    for (int level = 0; level < dds.Mips.Count; level++)
+                    {
+                        var mip = dds.Mips[level];
+                        GL.CompressedTexImage2D(TextureTarget.Texture2D, level, format,
+                            mip.Width, mip.Height, 0, mip.Length, IntPtr.Add(pin.AddrOfPinnedObject(), mip.Offset));
+                        CheckError("compressed upload");
+                        VerifyMipRetained(dds, level, ref storedBytes);
+                    }
+                }
+                finally { pin.Free(); }
+            }
             GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMaxLevel, dds.Mips.Count - 1);
             GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
             GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
@@ -82,6 +104,20 @@ internal sealed class GlCompressedTexture
             return handle;
         }
         catch { GL.DeleteTexture(handle); throw; }
+    }
+
+    /// <summary>The driver-retention check the compressed path has always run: the level
+    /// must still be block-compressed and occupy exactly the source block bytes. Costs a
+    /// pipeline sync per level, so the PBO path runs it only for a format's first upload.</summary>
+    private void VerifyMipRetained(CompressedDds dds, int level, ref long storedBytes)
+    {
+        var mip = dds.Mips[level];
+        GL.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureCompressed, out int compressed);
+        GL.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureCompressedImageSize, out int bytes);
+        CheckError("compressed storage query");
+        if (compressed != 1 || bytes != mip.Length)
+            throw new InvalidOperationException($"Driver did not retain DDS blocks at mip {level}: compressed={compressed}, bytes={bytes}");
+        storedBytes += bytes;
     }
 
     internal static void CheckError(string operation)

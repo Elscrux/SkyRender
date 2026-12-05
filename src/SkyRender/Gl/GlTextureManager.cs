@@ -14,6 +14,9 @@ namespace SkyRender;
 public class GlTextureManager : IDisposable
 {
     private GlCompressedTexture? _compressedUploader;
+    /// <summary>Pixel-unpack staging ring for asynchronous uploads (context-local; GL thread
+    /// only). Null until the first upload that can use it.</summary>
+    private GlPixelTransferRing? _pboRing;
     private readonly List<TextureUploadDiagnostic> _uploadDiagnostics = new();
     public IReadOnlyList<TextureUploadDiagnostic> UploadDiagnostics => _uploadDiagnostics.AsReadOnly();
     /// <summary>Optional deny-only capability seam for validation. Cannot enable an unsupported GL format.</summary>
@@ -203,7 +206,7 @@ public class GlTextureManager : IDisposable
                         // never drain one and turn it into a successful optimization.
                         GlCompressedTexture.CheckError("before DDS upload");
                         timer.Restart();
-                        int compressedHandle = _compressedUploader.Upload(dds, out long storedBytes);
+                        int compressedHandle = _compressedUploader.Upload(dds, out long storedBytes, PboRing);
                         double uploadMs = timer.Elapsed.TotalMilliseconds;
                         if (_resident != null) _resident.Add(residentKey, compressedHandle, storedBytes);
                         else _allTextures.Add(compressedHandle);
@@ -426,11 +429,29 @@ public class GlTextureManager : IDisposable
             TextureTarget.TextureCubeMapPositiveZ,
             TextureTarget.TextureCubeMapNegativeZ,
         };
-        for (int i = 0; i < 6; i++)
+        // One staging copy for all six faces; each TexImage2D reads its slice.
+        long faceBytes = (long)width * height * 4;
+        var ring = PboRing;
+        bool staged = false;
+        if (ring.Active && faces.Length == 6 && (long)faces[0].Length == faceBytes)
         {
-            GL.TexImage2D(targets[i], 0, PixelInternalFormat.Rgba8,
-                width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, faces[i]);
+            var contiguous = new byte[6 * faceBytes];
+            for (int i = 0; i < 6; i++) faces[i].CopyTo(contiguous, i * faceBytes);
+            staged = ring.TryStage(contiguous, out _);
         }
+        try
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                if (staged)
+                    GL.TexImage2D(targets[i], 0, PixelInternalFormat.Rgba8,
+                        width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, (IntPtr)(i * faceBytes));
+                else
+                    GL.TexImage2D(targets[i], 0, PixelInternalFormat.Rgba8,
+                        width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, faces[i]);
+            }
+        }
+        finally { if (staged) ring.Finish(); }
 
         GL.GenerateMipmap(GenerateMipmapTarget.TextureCubeMap);
 
@@ -524,8 +545,19 @@ public class GlTextureManager : IDisposable
         int handle = GL.GenTexture();
         GL.BindTexture(TextureTarget.Texture2D, handle);
 
-        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8,
-            width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, pixelData);
+        // Stage through the unpack ring when the payload is big enough to be worth it:
+        // the driver queues the DMA and the loading thread moves on to the next asset.
+        bool staged = PboRing.TryStage(pixelData, out int pbo);
+        try
+        {
+            if (staged)
+                GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8,
+                    width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, (IntPtr)0);
+            else
+                GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8,
+                    width, height, 0, PixelFormat.Bgra, PixelType.UnsignedByte, pixelData);
+        }
+        finally { if (staged) PboRing.Finish(); }
 
         GL.GenerateMipmap(GenerateMipmapTarget.Texture2D);
 
@@ -607,6 +639,8 @@ public class GlTextureManager : IDisposable
             GL.DeleteTexture(tex);
         _allTextures.Clear();
         _textureCache.Clear();
+        _pboRing?.Dispose();
+        _pboRing = null;
     }
 
     /// <summary>
@@ -620,9 +654,13 @@ public class GlTextureManager : IDisposable
     public void ForgetResourcesFromDeadContext()
     {
         _compressedUploader = null;
+        _pboRing = null;
         _textureCache.Clear();
         _allTextures.Clear();
         WhiteTexture = 0;
         NeutralSkinTexture = 0;
     }
+
+    /// <summary>The context-local staging ring, created on first use (GL thread).</summary>
+    private GlPixelTransferRing PboRing => _pboRing ??= new GlPixelTransferRing();
 }
