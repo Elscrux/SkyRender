@@ -1,8 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Cell viewer: pick an interior or exterior cell of the installed game and see it drawn at full
-       detail (terrain, water, grass, weather, statics, lights). The game data and load order come
-       through Mutagen, which only this sample references: the SkyRender packages stay free of it.
-       Not packed. -->
+       detail (terrain, water, grass, weather, statics, lights). The WPF shell; the loading and
+       scene install live in SkyRender.CellCore. Not packed. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
@@ -16,9 +15,7 @@
     <!-- The live view: SkyRenderView hosts the GL output in the window, paces the frames and
          brings the readout, the frame log and the fly controls. -->
     <ProjectReference Include="..\..\src\SkyRender.Wpf\SkyRender.Wpf.csproj" />
-    <!-- The load order, the plugins' records and the BSA archives. The version SkyRender.Demo uses;
-         Mutagen 0.54 needs net9+, hence the net10 target. -->
-    <PackageReference Include="Mutagen.Bethesda" Version="0.54.2" />
-    <PackageReference Include="Mutagen.Bethesda.Skyrim" Version="0.54.2" />
+    <!-- The UI-free loading and scene install shared with the Avalonia demo. -->
+    <ProjectReference Include="..\SkyRender.CellCore\SkyRender.CellCore.csproj" />
   </ItemGroup>
 </Project>

@@ -4470,10 +4470,21 @@ public class GlRenderer : IDisposable
                 drawIndex++;
             }
         }
+        // Orphan both buffers before the upload: the previous frame's (or this frame's
+        // earlier pass's) MultiDrawElementsIndirect may still be in flight reading them,
+        // and unlike a WPF host there is no SwapBuffers sync between frames - the next
+        // frame's uploads would otherwise clobber data the GPU is still reading, which
+        // shows up as random meshes vanishing (their model matrices replaced mid-draw).
+        // Orphaning hands the old allocation to the in-flight draw and returns fresh
+        // storage for this upload.
         GL.BindBuffer(BufferTarget.ShaderStorageBuffer, _mdiMatrixBuffer);
+        GL.BufferData(BufferTarget.ShaderStorageBuffer, new IntPtr(_mdiCapacity * 16 * sizeof(float)),
+            IntPtr.Zero, BufferUsageHint.DynamicDraw);
         GL.BufferSubData(BufferTarget.ShaderStorageBuffer, IntPtr.Zero,
             drawIndex * 16 * sizeof(float), _mdiMatrices);
         GL.BindBuffer(BufferTarget.DrawIndirectBuffer, _mdiCommandBuffer);
+        GL.BufferData(BufferTarget.DrawIndirectBuffer, new IntPtr(_mdiCapacity * 5 * sizeof(uint)),
+            IntPtr.Zero, BufferUsageHint.DynamicDraw);
         GL.BufferSubData(BufferTarget.DrawIndirectBuffer, IntPtr.Zero,
             drawIndex * 5 * sizeof(uint), _mdiCommands);
         GL.BindBufferBase(BufferRangeTarget.ShaderStorageBuffer, 0, _mdiMatrixBuffer);

@@ -9,17 +9,6 @@ using SkyRender.Viewing;
 
 namespace SkyRender.Wpf;
 
-/// <summary>How a <see cref="SkyRenderView"/> puts its frames on screen.</summary>
-public enum ViewHostMode
-{
-    /// <summary>A native child window inside the WPF window, presented with <c>SwapBuffers</c> and
-    /// paced to the desktop compositor. WPF content cannot overlap it.</summary>
-    NativeWindow,
-    /// <summary>A texture shared with WPF (<c>OpenTK.GLWpfControl</c>, <c>WGL_NV_DX_interop</c>),
-    /// drawn on WPF's frame tick. WPF content can overlap it.</summary>
-    WpfTexture,
-}
-
 /// <summary>When a <see cref="SkyRenderView"/> draws.</summary>
 public enum ViewRenderMode
 {
@@ -89,6 +78,11 @@ public class SkyRenderView : Decorator, IDisposable
         : this(mode, view => mode == ViewHostMode.NativeWindow
             ? new NativeViewBackend(view, samples)
             : new WpfTextureBackend(view, samples, continuous: false))
+    { }
+
+    /// <summary>Creates a view from the UI-agnostic host mode used by shared demo options.</summary>
+    public SkyRenderView(SkyRender.ViewHostMode mode, int samples = 0)
+        : this((ViewHostMode)mode, samples)
     { }
 
     /// <summary>

@@ -17,6 +17,17 @@ It is read-only: it never writes to the game folder or the plugins.
 dotnet run --project samples/SkyRender.CellDemo -c Release
 ```
 
+The Avalonia host shares the same cell loader and renderer, with the same picker and camera
+controls:
+
+```bash
+dotnet run --project samples/SkyRender.CellDemo.Avalonia -c Release
+```
+
+Its **Stream nearby exterior cells** option loads a square grid radius around the camera and
+unloads cells as it moves. The default radius is 2; `--stream --radius 1` also enables it at
+startup. Interior cells remain single-scene.
+
 ## Using it
 
 - **Interiors** tab: every interior cell, filtered by EditorID or name as you type.

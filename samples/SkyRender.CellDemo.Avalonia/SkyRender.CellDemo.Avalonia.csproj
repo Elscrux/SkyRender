@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The cell demo as an Avalonia app: the same loading and scene install as the WPF demo
+       (SkyRender.CellCore), drawn through Avalonia's OpenGlControlBase. Supports the same
+       scripted CLI (cell/world/grid/eye/shot/exit) plus the stream/radius options for the
+       exterior cell streamer. Not packed. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>SkyRender.CellDemo.Avalonia</RootNamespace>
+    <AssemblyName>SkyRender.CellDemo.Avalonia</AssemblyName>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SkyRender\SkyRender.csproj" />
+    <ProjectReference Include="..\SkyRender.CellCore\SkyRender.CellCore.csproj" />
+  </ItemGroup>
+</Project>

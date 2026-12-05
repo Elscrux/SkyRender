@@ -70,7 +70,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         // A scripted run opens without taking the focus from whatever the user is doing.
         if (_options.Automated && _options.Bench == null) ShowActivated = false;
-        _log.Attach(Dispatcher, AppendLogLine);
+        _log.Attach(action => Dispatcher.BeginInvoke(action), AppendLogLine);
         LogPathText.Text = _log.FilePath ?? "(no log file)";
         _log.Info("SkyRender " + SkyRenderInfo.Version + " cell demo");
         LodBox.IsChecked = _options.Lod;
@@ -78,7 +78,8 @@ public partial class MainWindow : Window
         RingBox.IsChecked = _options.Ring;
         foreach (var c in _options.Cycle) _cycle.Enqueue(c);
 
-        _view = new SkyRenderView(_options.Host ?? SkyRenderView.DefaultMode)
+        _view = new SkyRenderView(_options.Host is { } host
+            ? (SkyRender.Wpf.ViewHostMode)host : SkyRenderView.DefaultMode)
         {
             Camera = _camera,
             ShowReadout = true,

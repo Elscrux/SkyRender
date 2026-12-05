@@ -63,7 +63,7 @@ public class SharedContextViewTests
         var context = ViewGlContext.From(host);
         var view = new SkyRenderView(context);
         view.HostContext.Should().BeSameAs(context);
-        view.Mode.Should().Be(ViewHostMode.NativeWindow);
+        view.Mode.Should().Be(SkyRender.Wpf.ViewHostMode.NativeWindow);
 
         bool textureSeen = false, closingRaised = false;
         byte[]? centre = null;

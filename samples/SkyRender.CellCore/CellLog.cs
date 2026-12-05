@@ -2,20 +2,21 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Windows.Threading;
 
 namespace SkyRender.CellDemo;
 
 /// <summary>
 /// The cell demo's log: every line goes to the in-window log pane, to a file (flushed per line, so the
 /// trail survives a frozen UI or a crash) and to the debugger output. Safe to call from any thread.
+/// The pane's marshaler is injected (WPF's Dispatcher, Avalonia's Dispatcher.UIThread — the log
+/// itself is UI-free).
 /// </summary>
 internal sealed class CellLog : IRenderLogger
 {
     private readonly object _fileLock = new();
     private readonly StreamWriter? _file;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private Dispatcher? _dispatcher;
+    private Action<Action>? _marshal;
     private Action<string>? _sink;
 
     public CellLog()
@@ -38,10 +39,11 @@ internal sealed class CellLog : IRenderLogger
     /// <summary>The log file (under %TEMP%\SkyRender.CellDemo), or null if it could not be created.</summary>
     public string? FilePath { get; }
 
-    /// <summary>Connects the log pane. Lines logged before this are kept in the file only.</summary>
-    public void Attach(Dispatcher dispatcher, Action<string> sink)
+    /// <summary>Connects the log pane. Lines logged before this are kept in the file only.
+    /// <paramref name="marshal"/> posts an action to the UI thread (null: call it inline).</summary>
+    public void Attach(Action<Action>? marshal, Action<string> sink)
     {
-        _dispatcher = dispatcher;
+        _marshal = marshal;
         _sink = sink;
     }
 
@@ -58,7 +60,10 @@ internal sealed class CellLog : IRenderLogger
         {
             try { _file?.WriteLine(line); } catch { }
         }
-        if (_sink is { } sink && _dispatcher is { } dispatcher)
-            dispatcher.BeginInvoke(sink, DispatcherPriority.Normal, line);
+        if (_sink is { } sink)
+        {
+            if (_marshal is { } marshal) marshal(() => sink(line));
+            else sink(line);
+        }
     }
 }

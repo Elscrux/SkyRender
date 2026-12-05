@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The UI-free half of the cell demos: the game-data walk (Mutagen), the GL-free scene
+       preparation, the GL scene install and the CLI options. Shared by the WPF CellDemo and
+       the Avalonia CellDemo; the SkyRender packages stay free of Mutagen, which only the
+       demos reference. Not packed. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>SkyRender.CellDemo</RootNamespace>
+    <AssemblyName>SkyRender.CellCore</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The demo shells reach the internal loading/scene types. -->
+    <InternalsVisibleTo Include="SkyRender.CellDemo" />
+    <InternalsVisibleTo Include="SkyRender.CellDemo.Avalonia" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SkyRender\SkyRender.csproj" />
+    <!-- The load order, the plugins' records and the BSA archives. Mutagen 0.54 needs net9+. -->
+    <PackageReference Include="Mutagen.Bethesda" Version="0.54.2" />
+    <PackageReference Include="Mutagen.Bethesda.Skyrim" Version="0.54.2" />
+  </ItemGroup>
+</Project>

@@ -52,6 +52,10 @@ namespace SkyRender.CellDemo;
 /// --tile-repeat N       warm renders to time (default 10)
 /// --tile-opaque         a grey background instead of a transparent one
 /// --tile-no-grass       leave the grass out
+/// --stream              exteriors: stream cells around the camera instead of loading one
+///                       selection (CellStreamer): cells within --radius grid cells of the
+///                       camera's cell load as it moves and unload when they leave it
+/// --radius N            the streaming radius in grid cells (default 2: a 5×5 Neighbourhood)
 /// </code>
 /// </summary>
 internal sealed class StartupOptions
@@ -80,7 +84,7 @@ internal sealed class StartupOptions
     public double? Orbit { get; private set; }
     public float OrbitSpeed { get; private set; } = 20f;
     public string? FpsLog { get; private set; }
-    public SkyRender.Wpf.ViewHostMode? Host { get; private set; }
+    public ViewHostMode? Host { get; private set; }
     public bool Continuous { get; private set; }
     public bool NoCull { get; private set; }
     public bool NoMdi { get; private set; }
@@ -93,6 +97,8 @@ internal sealed class StartupOptions
     public (float Floor, float Ceiling)? TileHeight { get; private set; }
     public int TileRepeat { get; private set; } = 10;
     public bool TileOpaque { get; private set; }
+    public bool Stream { get; private set; }
+    public int StreamRadius { get; private set; } = 2;
     public bool TileNoGrass { get; private set; }
 
     /// <summary>True when the run is scripted: no message boxes.</summary>
@@ -141,8 +147,8 @@ internal sealed class StartupOptions
                 case "--host":
                     o.Host = Next().ToLowerInvariant() switch
                     {
-                        "native" => SkyRender.Wpf.ViewHostMode.NativeWindow,
-                        "wpf" => SkyRender.Wpf.ViewHostMode.WpfTexture,
+                        "native" => ViewHostMode.NativeWindow,
+                        "wpf" => ViewHostMode.WpfTexture,
                         var other => throw new ArgumentException("--host takes native or wpf, not " + other),
                     };
                     break;
@@ -165,6 +171,8 @@ internal sealed class StartupOptions
                 case "--tile-repeat": o.TileRepeat = int.Parse(Next(), inv); break;
                 case "--tile-opaque": o.TileOpaque = true; break;
                 case "--tile-no-grass": o.TileNoGrass = true; break;
+                case "--stream": o.Stream = true; break;
+                case "--radius": o.StreamRadius = int.Parse(Next(), inv); break;
                 default: CellLog.Instance.Info("Ignoring unknown argument " + args[i]); break;
             }
         }

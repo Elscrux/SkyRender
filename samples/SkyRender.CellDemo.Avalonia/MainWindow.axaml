@@ -1,0 +1,75 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:demo="using:SkyRender.CellDemo"
+        x:Class="SkyRender.CellDemo.Avalonia.MainWindow"
+        Title="SkyRender Cell Demo (Avalonia)"
+        Width="1280" Height="760"
+        Background="#101018">
+    <Grid ColumnDefinitions="290,*">
+        <Border Grid.Column="0" Padding="10" Background="#181820">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Spacing="5">
+                    <TextBlock FontWeight="SemiBold" Text="Game data" />
+                    <Button HorizontalAlignment="Stretch" Click="BrowseData_Click">Browse Data folder…</Button>
+                    <TextBlock x:Name="DataFolderText" FontSize="11" Foreground="#A8A8B4"
+                               TextWrapping="Wrap" Text="Detecting Skyrim Special Edition…" />
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" Spacing="6">
+                    <TextBlock x:Name="SelectedText" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Text="No cell selected." />
+                    <CheckBox x:Name="StreamBox" Content="Stream nearby exterior cells"
+                              Click="Stream_Changed" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock VerticalAlignment="Center" Text="Grid radius" />
+                        <ComboBox x:Name="RadiusBox" Width="80" SelectedIndex="2"
+                                  SelectionChanged="Radius_Changed">
+                            <ComboBoxItem Content="0" />
+                            <ComboBoxItem Content="1" />
+                            <ComboBoxItem Content="2" />
+                            <ComboBoxItem Content="3" />
+                            <ComboBoxItem Content="4" />
+                            <ComboBoxItem Content="5" />
+                        </ComboBox>
+                    </StackPanel>
+                    <TextBlock FontSize="11" Foreground="#A8A8B4" TextWrapping="Wrap"
+                               Text="Left-drag orbits; right-drag looks; middle-drag pans; wheel zooms. Click the view and use W A S D Q E to fly, Shift to move faster, Home to reset." />
+                </StackPanel>
+                <TabControl Margin="0,10,0,0">
+                    <TabItem Header="Interiors">
+                        <DockPanel Margin="4">
+                            <TextBox x:Name="InteriorSearch" DockPanel.Dock="Top" PlaceholderText="Filter by EditorID or name"
+                                     TextChanged="InteriorSearch_Changed" />
+                            <ListBox x:Name="InteriorList" Margin="0,5,0,0" SelectionChanged="Cell_SelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type demo:CellEntry}"><TextBlock Text="{Binding Display}" /></DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </TabItem>
+                    <TabItem Header="Exteriors">
+                        <DockPanel Margin="4">
+                            <ComboBox x:Name="WorldBox" DockPanel.Dock="Top" SelectionChanged="World_Changed">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type demo:WorldEntry}"><TextBlock Text="{Binding Display}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBox x:Name="ExteriorSearch" DockPanel.Dock="Top" Margin="0,5,0,0"
+                                     PlaceholderText="EditorID, name, or X,Y" TextChanged="ExteriorSearch_Changed" />
+                            <ListBox x:Name="ExteriorList" Margin="0,5,0,0" SelectionChanged="Cell_SelectionChanged">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type demo:CellEntry}"><TextBlock Text="{Binding Display}" /></DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </DockPanel>
+        </Border>
+        <Panel Grid.Column="1">
+            <Panel x:Name="ViewportHost" />
+            <TextBlock x:Name="Overlay" Margin="10,8" FontSize="12" FontFamily="Consolas"
+                       Foreground="#E8E8F0" IsHitTestVisible="False"
+                       Text="Opening game data…" />
+        </Panel>
+    </Grid>
+</Window>

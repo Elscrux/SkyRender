@@ -26,24 +26,58 @@ internal sealed class GlScene : IDisposable
     private readonly IRenderLogger _log;
     private readonly IEnumerator<string> _work;
     private readonly List<PointLight> _lights = new();
+    // Everything this scene put into the renderer, so Dispose can remove and free exactly
+    // its own share (a streaming renderer holds several cells at once — ClearMeshes would
+    // take the neighbours down too).
+    private readonly List<GlTerrainCell> _terrain = new();
+    private readonly List<GlMesh> _water = new();
+    private readonly List<GlMesh> _modelMeshes = new();
+    private GlGrass? _grass;
+    private GlDistantLod? _lod;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
     private bool _disposed;
 
-    public GlScene(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver, IRenderLogger log, PreparedScene scene)
+    public GlScene(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver, IRenderLogger log, PreparedScene scene,
+        GlTextureManager? sharedTextures = null, bool applyEnvironment = true)
     {
         _renderer = renderer;
         _resolver = resolver;
         _log = log;
         Scene = scene;
-        Textures = new GlTextureManager(assets, log);
-        Textures.Initialize();
+        // A streaming host shares one texture manager across cells (shared textures upload
+        // once and stay resident across unload/reload); a single-scene host gets its own,
+        // freed with the scene.
+        OwnsTextures = sharedTextures is null;
+        Textures = sharedTextures ?? new GlTextureManager(assets, log);
+        if (OwnsTextures) Textures.Initialize();
 
-        // The cell's light: weather or cell lighting, image space, fog, sky.
-        renderer.ApplyEnvironment(scene.Data.Environment);
-        if (scene.Data.Sky is { } sky)
+        if (applyEnvironment) ApplyEnvironmentAndSky(renderer, assets, resolver, log, Textures, scene.Data);
+        renderer.EnableFrustumCulling = !StartupOptions.Current.NoCull;
+        renderer.EnableMultiDrawIndirect = !StartupOptions.Current.NoMdi;
+        if (applyEnvironment)
         {
-            var load = GlWorldFactory.LoaderFor(Textures);
+            renderer.EnableShadows = scene.Data.SunShadows;
+            renderer.ShadowBounds = null;
+            renderer.PointLights.Clear();
+        }
+        foreach (var l in scene.Data.Lights)
+            _lights.Add(new PointLight(ReferencePlacement.ToMeshSpace(l.Position), new TK(l.Color.X, l.Color.Y, l.Color.Z), l.Radius)
+            {
+                CastsShadow = l.CastsShadow,
+            });
+        _work = Install().GetEnumerator();
+    }
+
+    /// <summary>The cell's light: weather or cell lighting, image space, fog, sky. Global renderer
+    /// state — a streaming host calls this for the cell the camera is in, not for every cell.</summary>
+    public static void ApplyEnvironmentAndSky(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver,
+        IRenderLogger log, GlTextureManager textures, SceneData data)
+    {
+        renderer.ApplyEnvironment(data.Environment);
+        if (data.Sky is { } sky)
+        {
+            var load = GlWorldFactory.LoaderFor(textures);
             var paths = sky.Clouds.Select(c => c.TexturePath)
                 .Concat(sky.Moons.Select(m => m.TexturePath))
                 .Concat(new[] { sky.Sun?.DiscTexturePath, sky.Sun?.GlareTexturePath, sky.Stars?.TexturePath })
@@ -67,21 +101,16 @@ internal sealed class GlScene : IDisposable
             renderer.Sky = sky with { LoadTexture = load, CloudCards = cards };
         }
         else renderer.Sky = null;
-        renderer.EnableShadows = scene.Data.SunShadows;
-        renderer.EnableFrustumCulling = !StartupOptions.Current.NoCull;
-        renderer.EnableMultiDrawIndirect = !StartupOptions.Current.NoMdi;
-        renderer.ShadowBounds = null;
-        renderer.PointLights.Clear();
-        foreach (var l in scene.Data.Lights)
-            _lights.Add(new PointLight(ReferencePlacement.ToMeshSpace(l.Position), new TK(l.Color.X, l.Color.Y, l.Color.Z), l.Radius)
-            {
-                CastsShadow = l.CastsShadow,
-            });
-        _work = Install().GetEnumerator();
     }
 
     public PreparedScene Scene { get; }
     public GlTextureManager Textures { get; }
+    /// <summary>True when this scene created (and owns) its texture manager; a streaming host
+    /// shares one across cells and disposes it itself.</summary>
+    public bool OwnsTextures { get; }
+    /// <summary>The cell's point lights, for a streaming host that aggregates every loaded
+    /// cell's lights into the renderer's set.</summary>
+    public IReadOnlyList<PointLight> Lights => _lights;
     public bool Installed { get; private set; }
     public int MeshCount { get; private set; }
     public int ShapesSkipped { get; private set; }
@@ -112,7 +141,9 @@ internal sealed class GlScene : IDisposable
         var data = Scene.Data;
         foreach (var cell in data.Terrain)
         {
-            GlWorldFactory.CreateTerrain(cell, Textures).AddTo(_renderer);
+            var terrain = GlWorldFactory.CreateTerrain(cell, Textures);
+            terrain.AddTo(_renderer);
+            _terrain.Add(terrain);
             MeshCount += 4;
             yield return "terrain";
         }
@@ -120,7 +151,9 @@ internal sealed class GlScene : IDisposable
         var ground = new TerrainHeightField(data.Terrain);
         foreach (var surface in data.Water)
         {
-            _renderer.AddMesh(GlWorldFactory.CreateWater(surface, ground, Textures));
+            var water = GlWorldFactory.CreateWater(surface, ground, Textures);
+            _renderer.AddMesh(water);
+            _water.Add(water);
             MeshCount++;
             yield return "water";
         }
@@ -152,6 +185,7 @@ internal sealed class GlScene : IDisposable
                 return meshes;
             });
             grass.AddTo(_renderer);
+            _grass = grass;
             MeshCount += grass.Meshes.Count;
             GrassInstances = grass.InstancesDrawn;
             yield return "grass";
@@ -161,6 +195,7 @@ internal sealed class GlScene : IDisposable
         {
             var glLod = GlWorldFactory.CreateDistantLod(lod, Textures, data.LodWater);
             glLod.AddTo(_renderer);
+            _lod = glLod;
             _renderer.SetLodLoadedCells(SceneLoader.LiveLodCut ? data.LoadedCells : Array.Empty<(int, int)>());
             MeshCount += glLod.Meshes.Count;
             yield return "distant LOD";
@@ -200,6 +235,7 @@ internal sealed class GlScene : IDisposable
                 mesh.ProjectedDiffuseTexture = Textures.LoadTexture(ProjectedDiffuse);
             }
             _renderer.AddMesh(mesh);
+            _modelMeshes.Add(mesh);
             MeshCount++;
         }
     }
@@ -218,11 +254,21 @@ internal sealed class GlScene : IDisposable
         if (_disposed) return;
         _disposed = true;
         _work.Dispose();
-        int meshes = _renderer.Meshes.Count, textures = Textures.OwnedTextureCount;
-        _renderer.ClearMeshes();   // disposes every mesh this cell added
-        _renderer.PointLights.Clear();
-        _renderer.ShadowBounds = null;
-        Textures.Dispose();
+        int meshes = MeshCount, textures = OwnsTextures ? Textures.OwnedTextureCount : 0;
+        // Remove this cell's meshes from the renderer, then free them: the renderer holds
+        // several cells in streaming mode, so ClearMeshes (which takes everything down) is
+        // not an option here.
+        foreach (var t in _terrain) t.RemoveFrom(_renderer);
+        foreach (var w in _water) _renderer.RemoveMesh(w);
+        foreach (var m in _modelMeshes) _renderer.RemoveMesh(m);
+        _grass?.RemoveFrom(_renderer);
+        _lod?.RemoveFrom(_renderer);
+        foreach (var t in _terrain) foreach (var m in t.Meshes) m.Dispose();
+        foreach (var w in _water) w.Dispose();
+        foreach (var m in _modelMeshes) m.Dispose();
+        if (_grass is { } g) foreach (var m in g.Meshes) m.Dispose();
+        if (_lod is { } l) foreach (var m in l.Meshes) m.Dispose();
+        if (OwnsTextures) Textures.Dispose();
         _log.LogMessage($"Released {meshes} mesh(es) and {textures} texture(s) of {Scene.Data.Title}.");
     }
 }
