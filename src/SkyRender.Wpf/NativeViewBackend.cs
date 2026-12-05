@@ -50,17 +50,34 @@ internal sealed class NativeViewBackend : HwndHost, IViewBackend
     public NativeViewBackend(SkyRenderView view, int samples)
     {
         _view = view;
-        var settings = new NativeWindowSettings
+        // Request the newest core context the driver offers (4.6), falling back to
+        // 3.3: the renderer feature-detects at Initialize and gates its GL 4.3+ paths
+        // (multi-draw indirect, later bindless/compute) on the result, so a 3.3
+        // context still renders everything — just through the per-mesh draw path.
+        NativeWindow? window = null;
+        foreach (var version in new[] { new Version(4, 6), new Version(3, 3) })
         {
-            StartVisible = false,
-            StartFocused = false,
-            NumberOfSamples = samples,
-            APIVersion = new Version(3, 3),
-            Profile = ContextProfile.Core,
-            Flags = ContextFlags.Offscreen,
-            WindowBorder = WindowBorder.Hidden,
-        };
-        _ownWindow = new NativeWindow(settings);         // makes its context current and loads the GL bindings
+            var settings = new NativeWindowSettings
+            {
+                StartVisible = false,
+                StartFocused = false,
+                NumberOfSamples = samples,
+                APIVersion = version,
+                Profile = ContextProfile.Core,
+                Flags = ContextFlags.Offscreen,
+                WindowBorder = WindowBorder.Hidden,
+            };
+            try
+            {
+                window = new NativeWindow(settings);     // makes its context current and loads the GL bindings
+                break;
+            }
+            catch
+            {
+                // Driver refused this version; try the next.
+            }
+        }
+        _ownWindow = window ?? throw new InvalidOperationException("no GL 3.3+ core context available");
         _context = ViewGlContext.From(_ownWindow);
         _contextHwnd = _context.HiddenWindow;
         _hglrc = _context.Hglrc;

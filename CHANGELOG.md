@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added (Phase 2: multi-draw indirect)
+
+- Multi-draw indirect batching for the opaque and alpha-test passes (GL 4.3+; see
+  `docs/RENDERING_PIPELINE.md` "Multi-draw indirect batching"). Meshes sharing full material
+  state draw as one `glMultiDrawElementsIndirect` through the geometry pool's VAO, with per-draw
+  model matrices in a shader storage buffer: Riverwood 3×3+LOD draws 3,289 meshes in 171
+  batches, render CPU ~14 → ~5 ms on the same 4.6 context (GTX 1070 Ti).
+  - `Gl/GlDrawBatching.cs`: the material-key serialization + interning that decides batch
+    membership (every per-draw datum `ApplyMeshMaterial` pushes except the model matrix).
+  - `GlShaderProgram.LoadWithDefines`: the `USE_MDI` shader variant (`#version 460 core` on a
+    4.6 context, `#version 430 core` + extensions on 4.3 — NVIDIA rejects `gl_DrawID` under
+    `#version 330`); a compile failure falls back to the per-mesh path.
+  - `GlShaderProgram.Set*` now binds its own program before applying a uniform: with two
+    programs alive, setters applied their location to whatever program was bound, pushing
+    uniforms to the wrong program (NVIDIA surfaced this as `GL_INVALID_OPERATION` "Wrong
+    component type or count" during Initialize).
+  - `GlRenderer.EnableMultiDrawIndirect` (default on) and `MdiBatchesLastFrame`; CellDemo takes
+    `--no-mdi` and logs the batch count with every `--shot`. Hosts request a 4.6 context with a
+    3.3 fallback (`NativeViewBackend`, `WpfTextureBackend`); the renderer feature-detects and
+    gates per feature, so a 3.3 context still renders everything through the per-mesh path.
+  - Parity: pixel-identical to the per-mesh path wherever depth resolution is unambiguous
+    (0.0000% verified). At ~11k-unit view distances ~1% of pixels can differ on depth-quantized
+    coincident alpha-tested surfaces (LEQUAL + draw reordering — the same class of artifact the
+    Phase 1 texture sort introduced vs NIF order).
+
 ### Added
 
 - Shared geometry pool + context capability probe (Phase 2 groundwork; see

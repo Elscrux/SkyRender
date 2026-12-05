@@ -1241,6 +1241,7 @@ public class GlRenderer : IDisposable
         if (_initialized) return;
 
         GlCapabilities.Refresh();
+        GlShaderProgram.ResetCurrentProgram();   // fresh context: the current-program tracker is stale
         _geometryPool = new GlGeometryPool();
         _currentVao = -1;
 
@@ -1253,32 +1254,40 @@ public class GlRenderer : IDisposable
 
         // Set texture unit bindings (these don't change)
         _shader.Use();
-        _shader.SetInt("texture_diffuse", 0);
-        _shader.SetInt("texture_normal", 1);
-        _shader.SetInt("texture_skin", 2);
-        _shader.SetInt("texture_specular", 3);
-        _shader.SetInt("texture_face_tint", 4);
-        _shader.SetInt("texture_detail", 5);
-        // Unit 6 carries the cubemap environment map (samplerCube). Unit 10
-        // carries the 2D sphere-map fallback (sampler2D) used for mod-shipped
-        // panoramic envmaps that aren't packaged as DDS cubemaps. The shader
-        // chooses between them per-mesh via the is_env_map_2d flag.
-        _shader.SetInt("texture_envmap", 6);
-        _shader.SetInt("texture_envmap_2d", 10);
-        _shader.SetInt("texture_envmask", 7);
-        _shader.SetInt("u_shadowMap", 8);
-        _shader.SetInt("u_pointShadowMaps", PointShadowUnit);
-        // Unit 12: glow map (units 8/9/11 are shadow / SSAO blur / depth prepass).
-        _shader.SetInt("texture_glow", 12);
-        // Terrain layer diffuses reuse the 2D units terrain never samples, plus unit 13.
-        for (int i = 0; i < TerrainLayerUnits.Length; i++)
-            _shader.SetInt("texture_layer" + i, TerrainLayerUnits[i]);
-        // Terrain layer normal maps on units 14-21, as many as the context has (GL 3.3 guarantees
-        // only 16; most GPUs report 32). Layers past the limit draw with the base normal only.
-        int maxUnits = GL.GetInteger(GetPName.MaxTextureImageUnits);
-        _terrainLayerNormalSlots = (byte)Math.Clamp(maxUnits - TerrainLayerNormalFirstUnit, 0, World.TerrainQuadrant.MaxLayers);
-        for (int i = 0; i < World.TerrainQuadrant.MaxLayers; i++)
-            _shader.SetInt("texture_layer_normal" + i, i < _terrainLayerNormalSlots ? TerrainLayerNormalFirstUnit + i : 0);
+        SetupBasicShaderUnits(_shader);
+
+        // The MDI variant of the same shader: the per-draw model matrix comes from a
+        // shader storage buffer indexed by gl_BaseInstance + gl_DrawID instead of the
+        // u_model uniform, so a whole material batch is one glMultiDrawElementsIndirect.
+        // Compiled only when the context supports every piece (GL 4.3 core or the
+        // extensions; gl_BaseInstance is 4.6 core / ARB_shader_base_instance).
+        bool mdi = GlCapabilities.IsAtLeast43 && GlCapabilities.HasMultiDrawIndirect
+            && GlCapabilities.HasShaderDrawParameters && GlCapabilities.HasShaderBaseInstance
+            && GlCapabilities.HasShaderStorageBuffers;
+        if (mdi)
+        {
+            // gl_DrawID / gl_BaseInstance are 4.6-core: NVIDIA's compiler rejects them
+            // under #version 330 even with the extension directives, so the variant
+            // compiles as 460 where the context has it, 430 + extensions otherwise.
+            // A compile failure (driver quirk) falls back to the per-mesh path rather
+            // than taking the renderer down.
+            try
+            {
+                string version = GlCapabilities.IsAtLeast46 ? "#version 460 core" : "#version 430 core";
+                string extensions = GlCapabilities.IsAtLeast46 ? "" :
+                    "#extension GL_ARB_shader_draw_parameters : require\n" +
+                    "#extension GL_ARB_shader_base_instance : require\n";
+                _shaderMdi = GlShaderProgram.LoadWithDefines(shaderDirectory, "basic.vert", "basic.frag",
+                    version, extensions + "#define USE_MDI 1\n");
+                _shaderMdi.Use();
+                SetupBasicShaderUnits(_shaderMdi);
+            }
+            catch (Exception)
+            {
+                _shaderMdi?.Dispose();
+                _shaderMdi = null;
+            }
+        }
 
         GL.Enable(EnableCap.DepthTest);
         // LEQUAL, not the GL default LESS: hair ships as two coincident copies
@@ -1584,10 +1593,65 @@ public class GlRenderer : IDisposable
     /// state the shadow signature cannot see, and for parity testing.</summary>
     public bool AlwaysRenderShadows { get; set; }
 
+    /// <summary>The texture-unit bindings and terrain slot setup both basic-shader
+    /// variants share (the plain program and the MDI variant).</summary>
+    private void SetupBasicShaderUnits(GlShaderProgram shader)
+    {
+        shader.SetInt("texture_diffuse", 0);
+        shader.SetInt("texture_normal", 1);
+        shader.SetInt("texture_skin", 2);
+        shader.SetInt("texture_specular", 3);
+        shader.SetInt("texture_face_tint", 4);
+        shader.SetInt("texture_detail", 5);
+        // Unit 6 carries the cubemap environment map (samplerCube). Unit 10
+        // carries the 2D sphere-map fallback (sampler2D) used for mod-shipped
+        // panoramic envmaps that aren't packaged as DDS cubemaps. The shader
+        // chooses between them per-mesh via the is_env_map_2d flag.
+        shader.SetInt("texture_envmap", 6);
+        shader.SetInt("texture_envmap_2d", 10);
+        shader.SetInt("texture_envmask", 7);
+        shader.SetInt("u_shadowMap", 8);
+        shader.SetInt("u_pointShadowMaps", PointShadowUnit);
+        // Unit 12: glow map (units 8/9/11 are shadow / SSAO blur / depth prepass).
+        shader.SetInt("texture_glow", 12);
+        // Terrain layer diffuses reuse the 2D units terrain never samples, plus unit 13.
+        for (int i = 0; i < TerrainLayerUnits.Length; i++)
+            shader.SetInt("texture_layer" + i, TerrainLayerUnits[i]);
+        // Terrain layer normal maps on units 14-21, as many as the context has (GL 3.3 guarantees
+        // only 16; most GPUs report 32). Layers past the limit draw with the base normal only.
+        int maxUnits = GL.GetInteger(GetPName.MaxTextureImageUnits);
+        _terrainLayerNormalSlots = (byte)Math.Clamp(maxUnits - TerrainLayerNormalFirstUnit, 0, World.TerrainQuadrant.MaxLayers);
+        for (int i = 0; i < World.TerrainQuadrant.MaxLayers; i++)
+            shader.SetInt("texture_layer_normal" + i, i < _terrainLayerNormalSlots ? TerrainLayerNormalFirstUnit + i : 0);
+    }
+
     /// <summary>Frustum-culls the main passes and the depth prepass against the camera
     /// (Phase 1). Off restores the submit-everything path — the fallback for hosts that
     /// mutate mesh state the bounds cannot see, and for isolating culling artifacts.</summary>
     public bool EnableFrustumCulling { get; set; } = true;
+
+    /// <summary>Batches the opaque and alpha-test passes' pooled meshes by material and
+    /// draws each batch with one glMultiDrawElementsIndirect (GL 4.3+; the per-mesh path
+    /// stays for everything else and as the fallback). Default true; effective only when
+    /// the context supports every piece (checked at Initialize).</summary>
+    public bool EnableMultiDrawIndirect { get; set; } = true;
+
+    // ---- MDI batching state ----
+    private GlShaderProgram? _shaderMdi;
+    private int _mdiMatrixBuffer = -1;
+    private int _mdiCommandBuffer = -1;
+    private float[] _mdiMatrices = [];
+    private uint[] _mdiCommands = [];
+    private int _mdiCapacity;
+    // Material-key interning (context lifetime) and the per-frame batch grouping.
+    private readonly Dictionary<GlDrawBatching.KeyEntry, int> _materialKeys = new();
+    private readonly Dictionary<int, List<GlMesh>> _mdiBatches = new();
+    private readonly List<int> _mdiUsedBatches = new();
+    /// <summary>Material batches the last frame's MDI passes drew (diagnostic: the
+    /// draw-call reduction is visible as batches ≪ meshes).</summary>
+    public int MdiBatchesLastFrame { get; private set; }
+
+    private bool MdiActive => EnableMultiDrawIndirect && _shaderMdi != null && _geometryPool != null;
 
     // Shadow-map dirty tracking: a hash over everything the shadow depth passes
     // read (lights, mesh set, per-mesh transforms and caster-relevant state,
@@ -1677,6 +1741,7 @@ public class GlRenderer : IDisposable
         DrawCallsShadowSun = 0;
         DrawCallsShadowPoint = 0;
         DrawCallsDepthPrepass = 0;
+        MdiBatchesLastFrame = 0;
         CulledMain = 0;
         CulledShadow = 0;
         InvalidateTextureBindCache();
@@ -1796,55 +1861,69 @@ public class GlRenderer : IDisposable
         if (Sky is { } sky && !TransparentBackground)
             DrawSky(sky, viewMatPre, projMatPre, viewportWidth, viewportHeight);
 
-        _shader.Use();
-        _shader.SetBool("u_enableToneMapping", EnableToneMapping);
-        _shader.SetBool("u_imageSpaceEnabled", ImageSpace is not null);
+        // Camera matrices
+        float aspect = (float)viewportWidth / viewportHeight;
+        var view = camera.GetViewMatrix();
+        var projection = camera.GetProjectionMatrix(aspect);
+        // modelMat was already computed at the top of Render() so the
+        // shadow pass could share it.
+        ref var model = ref modelMat;
+
+        // The frame-level uniforms both basic-shader variants need. The MDI variant
+        // is a separate program object, so it gets the same push (its per-draw model
+        // matrix comes from the SSBO instead of u_model, which stays identity there).
+        var camPos = camera.GetEyePosition();
+        void PushFrameUniforms(GlShaderProgram shader, ref Matrix4 model)
+        {
+        shader.Use();
+        shader.SetBool("u_enableToneMapping", EnableToneMapping);
+        shader.SetBool("u_imageSpaceEnabled", ImageSpace is not null);
         if (ImageSpace is { } isf)
         {
-            _shader.SetVector4("u_isParam", isf.ReinhardCoefficient, isf.ExposureRatio, isf.AdaptedLuminance, isf.OutputExponent);
-            _shader.SetVector4("u_isCinematic", isf.Saturation, isf.Brightness, isf.Contrast, 0f);
-            _shader.SetVector4("u_isTint", isf.TintColor.X, isf.TintColor.Y, isf.TintColor.Z, isf.TintAmount);
+            shader.SetVector4("u_isParam", isf.ReinhardCoefficient, isf.ExposureRatio, isf.AdaptedLuminance, isf.OutputExponent);
+            shader.SetVector4("u_isCinematic", isf.Saturation, isf.Brightness, isf.Contrast, 0f);
+            shader.SetVector4("u_isTint", isf.TintColor.X, isf.TintColor.Y, isf.TintColor.Z, isf.TintAmount);
         }
-        _shader.SetBool("u_fogEnabled", Fog is not null);
+        shader.SetBool("u_fogEnabled", Fog is not null);
         if (Fog is { } fog)
         {
-            _shader.SetVector3("u_fogNearColor", fog.NearColor.X, fog.NearColor.Y, fog.NearColor.Z);
-            _shader.SetVector3("u_fogFarColor", fog.FarColor.X, fog.FarColor.Y, fog.FarColor.Z);
+            shader.SetVector3("u_fogNearColor", fog.NearColor.X, fog.NearColor.Y, fog.NearColor.Z);
+            shader.SetVector3("u_fogFarColor", fog.FarColor.X, fog.FarColor.Y, fog.FarColor.Z);
             // The engine's FogParam: x = near / (far - near), y = 1 / (far - near), z = power, w = max.
             float range = MathF.Max(fog.Far - fog.Near, 1e-3f);
-            _shader.SetVector4("u_fogParam", fog.Near / range, 1f / range, fog.Power, fog.Max);
+            shader.SetVector4("u_fogParam", fog.Near / range, 1f / range, fog.Power, fog.Max);
         }
-        _shader.SetBool("u_enableShadows", EnableShadows);
-        _shader.SetBool("u_softenShadowEdges", SoftenShadowEdges);
-        _shader.SetFloat("u_shadowPcfRadius", ShadowPcfRadius);
-        _shader.SetBool("u_enableAO", EnableAmbientOcclusion);
-        _shader.SetBool("u_enableEyeCatchlight", EnableEyeCatchlight);
-        _shader.SetBool("u_specularAchromatic", SpecularAchromatic);
-        _shader.SetBool("u_skinFaithfulSoftLight", SkinFaithfulSoftLight);
-        _shader.SetBool("u_tonemapHairRelief", TonemapHairRelief);
-        _shader.SetFloat("u_hairAlbedoCompensate", HairAlbedoCompensate);
-        _shader.SetBool("u_daylightBoost", DaylightBoost);
-        _shader.SetFloat("u_daylightBoostIntensity", DaylightBoostIntensity);
-        _shader.SetFloat("u_subsurfaceStrength", SubsurfaceStrength);
-        _shader.SetFloat("u_skinSaturationBoost", SkinSaturationBoost);
+        shader.SetBool("u_enableShadows", EnableShadows);
+        shader.SetBool("u_softenShadowEdges", SoftenShadowEdges);
+        shader.SetFloat("u_shadowPcfRadius", ShadowPcfRadius);
+        shader.SetBool("u_enableAO", EnableAmbientOcclusion);
+        shader.SetBool("u_enableEyeCatchlight", EnableEyeCatchlight);
+        shader.SetBool("u_specularAchromatic", SpecularAchromatic);
+        shader.SetBool("u_skinFaithfulSoftLight", SkinFaithfulSoftLight);
+        shader.SetBool("u_tonemapHairRelief", TonemapHairRelief);
+        shader.SetFloat("u_hairAlbedoCompensate", HairAlbedoCompensate);
+        shader.SetBool("u_daylightBoost", DaylightBoost);
+        shader.SetFloat("u_daylightBoostIntensity", DaylightBoostIntensity);
+        shader.SetFloat("u_subsurfaceStrength", SubsurfaceStrength);
+        shader.SetFloat("u_skinSaturationBoost", SkinSaturationBoost);
         // u_screenSize is consumed by both the SSAO sample lookup AND
         // the tone-mapping vignette, so push it on every
         // frame regardless of which toggles are on.
-        _shader.SetVector2("u_screenSize",
+        shader.SetVector2("u_screenSize",
             (float)viewportWidth, (float)viewportHeight);
-        _shader.SetFloat("u_vignetteRadius", VignetteRadius);
-        _shader.SetFloat("u_vignetteIntensity", VignetteIntensity);
-        _shader.SetFloat("u_exposure", Exposure);
-        _shader.SetBool("u_skinTintApplyToFace", SkinTintApplyToFace);
-        _shader.SetInt("u_skinTintOperator", SkinTintOperator);
-        _shader.SetFloat("u_skinTintLerpStrength", SkinTintLerpStrength);
-        _shader.SetInt("u_vertexColorMode", VertexColorMultiplyMode);
-        _shader.SetInt("u_faceTintMode", FaceTintMode);
-        _shader.SetBool("u_faceTintMultiplyOnEmptyDetail", FaceTintMultiplyOnEmptyDetail);
-        _shader.SetBool("u_detailMapEngineStyle", UseEngineStyleDetailMap);
+        shader.SetFloat("u_vignetteRadius", VignetteRadius);
+        shader.SetFloat("u_vignetteIntensity", VignetteIntensity);
+        shader.SetFloat("u_exposure", Exposure);
+        shader.SetBool("u_skinTintApplyToFace", SkinTintApplyToFace);
+        shader.SetInt("u_skinTintOperator", SkinTintOperator);
+        shader.SetFloat("u_skinTintLerpStrength", SkinTintLerpStrength);
+        shader.SetInt("u_vertexColorMode", VertexColorMultiplyMode);
+        shader.SetInt("u_faceTintMode", FaceTintMode);
+        shader.SetBool("u_faceTintMultiplyOnEmptyDetail", FaceTintMultiplyOnEmptyDetail);
+        shader.SetBool("u_detailMapEngineStyle", UseEngineStyleDetailMap);
         if (EnableShadows && _shadowDepthTex != -1)
         {
-            _shader.SetMatrix4("u_lightViewProj", ref _lightViewProj);
+            shader.SetMatrix4("u_lightViewProj", ref _lightViewProj);
             BindTexture2D(8, _shadowDepthTex);
         }
         if (EnableAmbientOcclusion && _ssaoBlurTex != -1)
@@ -1854,7 +1933,7 @@ public class GlRenderer : IDisposable
             BindTexture2D(9, _ssaoBlurTex);
             // Prepass depth for the hair AO gap test in basic.frag.
             BindTexture2D(11, _depthPrepassDepthTex);
-            _shader.SetFloat("u_ssaoHairGap", SsaoHairGap);
+            shader.SetFloat("u_ssaoHairGap", SsaoHairGap);
         }
         _waterDepthBound = waterDepth && _depthPrepassDepthTex != -1;
         if (_waterDepthBound && !EnableAmbientOcclusion)
@@ -1862,23 +1941,16 @@ public class GlRenderer : IDisposable
             BindTexture2D(11, _depthPrepassDepthTex);
         }
 
-        // Camera matrices
-        float aspect = (float)viewportWidth / viewportHeight;
-        var view = camera.GetViewMatrix();
-        var projection = camera.GetProjectionMatrix(aspect);
-        // modelMat was already computed at the top of Render() so the
-        // shadow pass could share it.
-        ref var model = ref modelMat;
 
-        _shader.SetMatrix4("u_model", ref model);
+        shader.SetMatrix4("u_model", ref model);
         _frameModel = model;
-        _shader.SetMatrix4("u_view", ref view);
+        shader.SetMatrix4("u_view", ref view);
         // World up (+Y) in view space, for the sky gradient's elevation (row 1 of the row-vector view matrix).
         var skyUpView = Vector3.Normalize(new Vector3(view.M21, view.M22, view.M23));
-        _shader.SetVector3("u_skyUpView", skyUpView.X, skyUpView.Y, skyUpView.Z);
+        shader.SetVector3("u_skyUpView", skyUpView.X, skyUpView.Y, skyUpView.Z);
         // Point lights (PointLights): view-space positions, once per frame.
         int pointCount = Math.Min(PointLights.Count, MaxPointLights);
-        _shader.SetInt("u_pointLightCount", pointCount);
+        shader.SetInt("u_pointLightCount", pointCount);
         if (pointCount > 0)
         {
             var modelView = model * view;
@@ -1886,56 +1958,62 @@ public class GlRenderer : IDisposable
             {
                 var pl = PointLights[i];
                 var pv = Vector3.TransformPosition(pl.Position, modelView);
-                _shader.SetVector4($"u_pointLightPos[{i}]", pv.X, pv.Y, pv.Z, pl.Radius * ModelScale);
-                _shader.SetVector3($"u_pointLightColor[{i}]", pl.Color.X, pl.Color.Y, pl.Color.Z);
+                shader.SetVector4($"u_pointLightPos[{i}]", pv.X, pv.Y, pv.Z, pl.Radius * ModelScale);
+                shader.SetVector3($"u_pointLightColor[{i}]", pl.Color.X, pl.Color.Y, pl.Color.Z);
                 // Shadow cube layer (RenderPointShadowPasses), or -1; xyz = the light in world space.
                 var pw = Vector3.TransformPosition(pl.Position, model);
-                _shader.SetVector4($"u_pointLightShadow[{i}]", pw.X, pw.Y, pw.Z, _pointShadowLayer[i]);
+                shader.SetVector4($"u_pointLightShadow[{i}]", pw.X, pw.Y, pw.Z, _pointShadowLayer[i]);
             }
         }
         if (_pointShadowTex != -1 && _pointShadowCount > 0)
         {
             BindTexture(PointShadowUnit, TextureTarget.TextureCubeMapArray, _pointShadowTex);
         }
-        _shader.SetMatrix4("u_projection", ref projection);
+        shader.SetMatrix4("u_projection", ref projection);
         // Inverse projection reconstructs view-space depth from the prepass
         // depth texture for the hair AO gap test (u_ssaoDepthTex, unit 11).
         var invProjMain = projection.Inverted();
-        _shader.SetMatrix4("u_invProjection", ref invProjMain);
+        shader.SetMatrix4("u_invProjection", ref invProjMain);
 
         // World-space camera position for the cubemap-envmap reflection
         // direction (reflect(-(cameraPos - worldPos), worldNormal)). Pushed
         // once per frame; the orbit camera already exposes this so we don't
-        // need to invert the view matrix.
-        var camPos = camera.GetEyePosition();
-        _shader.SetVector3("u_cameraPos", camPos.X, camPos.Y, camPos.Z);
+        // need to invert the view matrix. (camPos is declared above the local
+        // function: the blend pass's distance sort uses it too.)
+        shader.SetVector3("u_cameraPos", camPos.X, camPos.Y, camPos.Z);
 
         // Set light uniforms — transform directions to view space
         EnsureViewSpaceLightDirs(ref view);
         for (int i = 0; i < 5; i++)
         {
             string prefix = "lights[" + i + "].";
-            _shader.SetInt(prefix + "type", Lights[i].Type);
+            shader.SetInt(prefix + "type", Lights[i].Type);
             if (Lights[i].Type == 2)
             {
                 var viewDir = _cachedViewSpaceLightDirs[i];
-                _shader.SetVector3(prefix + "direction", viewDir.X, viewDir.Y, viewDir.Z);
+                shader.SetVector3(prefix + "direction", viewDir.X, viewDir.Y, viewDir.Z);
             }
-            _shader.SetVector3(prefix + "color", Lights[i].Color.X, Lights[i].Color.Y, Lights[i].Color.Z);
-            _shader.SetFloat(prefix + "intensity", Lights[i].Intensity);
+            shader.SetVector3(prefix + "color", Lights[i].Color.X, Lights[i].Color.Y, Lights[i].Color.Z);
+            shader.SetFloat(prefix + "intensity", Lights[i].Intensity);
         }
 
-        _shader.SetVector3("u_backlightColor", BacklightColor.X, BacklightColor.Y, BacklightColor.Z);
+        shader.SetVector3("u_backlightColor", BacklightColor.X, BacklightColor.Y, BacklightColor.Z);
+        }
+        PushFrameUniforms(_shader, ref model);
+        if (_shaderMdi is { } mdiShader) PushFrameUniforms(mdiShader, ref model);
+
 
         // Arm the section-clip plane for the three geometry passes below. Cleared
         // again after pass 2, before the bloom post-process and the overlay gizmos.
         BeginClipPass(_shader);
+        if (_shaderMdi is { } mdiClipShader) BeginClipPass(mdiClipShader);
 
         // Pass 0: Opaque meshes (no alpha test or blend)
         // Over a transparent background, passes 0 and 1 write alpha 1 (coverage).
         // Draws from _visibleSorted: the frustum-culled set ordered by diffuse
         // texture, so consecutive draws share texture binds.
         _shader.SetBool("u_opaqueAlpha", TransparentBackground);
+        _shaderMdi?.SetBool("u_opaqueAlpha", TransparentBackground);
         GL.Disable(EnableCap.Blend);
         GL.DepthMask(true);
         foreach (var mesh in _visibleSorted)
@@ -1943,8 +2021,10 @@ public class GlRenderer : IDisposable
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
             if (mesh.UseAlphaTest || mesh.HasAlphaBlend) continue;
+            if (MdiActive && mesh.IsPooled && !IsBillboarded(mesh)) { AddToMdiBatch(mesh); continue; }
             DrawMesh(mesh);
         }
+        FlushMdiBatches();
 
         // Pass 1: Alpha-tested-only meshes (discard in shader, depth writes ON,
         // no blend). Cutout shapes whose NiAlphaProperty has the alpha-test bit
@@ -1958,8 +2038,10 @@ public class GlRenderer : IDisposable
             if (!mesh.ShouldRender) continue;
             if (mesh.RenderAsWireframeFallback) continue;
             if (!mesh.UseAlphaTest || mesh.HasAlphaBlend) continue;
+            if (MdiActive && mesh.IsPooled && !IsBillboarded(mesh)) { AddToMdiBatch(mesh); continue; }
             DrawMesh(mesh);
         }
+        FlushMdiBatches();
 
         // Pass 2: Alpha-blended meshes (transparency). Shapes with the
         // alpha-blend bit come here regardless of whether the alpha-test bit is
@@ -4054,7 +4136,46 @@ public class GlRenderer : IDisposable
     private void DrawMesh(GlMesh mesh)
     {
         if (_shader == null) return;
+        ApplyMeshMaterial(_shader, mesh);
 
+        // Draw
+        ApplyMeshModel(_shader!, mesh, _frameModel);
+        SetLodCutUniforms(_shader!, mesh);
+        BindMeshVao(mesh);
+        // SLSF1_ZBuffer_Test clear (effect shapes only): no depth comparison for this draw.
+        bool noDepthTest = mesh.IsEffectShader && !mesh.EffectDepthTest;
+        if (mesh.IsGrass && mesh.InstanceVbo != 0)
+        {
+            if (mesh.InstanceCount > 0)
+            {
+                GL.DrawElementsInstanced(PrimitiveType.Triangles, mesh.IndexCount,
+                    DrawElementsType.UnsignedInt, IndexPointer(mesh), mesh.InstanceCount);
+                DrawCallsMain++;
+            }
+        }
+        else
+        {
+            GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
+            DrawCallsMain++;
+        }
+        // No per-draw VAO unbind: the next mesh reuses the bound VAO (one bind per
+        // pass for pooled meshes), and Render() unbinds once at the end.
+
+        // Restore culling default
+        if (mesh.IsDoubleSided)
+            GL.Enable(EnableCap.CullFace);
+        if (noDepthTest) GL.Enable(EnableCap.DepthTest);
+    }
+
+    /// <summary>Pushes every per-draw material state DrawMesh would push: the texture
+    /// binds, material flags and parameters, the effect-shader block and the GL state
+    /// toggles (cull face, depth test). Shared by the per-mesh draw path and the MDI
+    /// batch path, which pushes it once per batch from the batch's representative mesh
+    /// (two meshes can share a batch exactly when this would push the same state for
+    /// both - the identity GlDrawBatching.WriteMaterialKey serializes).</summary>
+    private void ApplyMeshMaterial(GlShaderProgram shader, GlMesh mesh)
+    {
         // Bind textures (through the per-unit cache: a mesh whose textures are
         // already bound - common after the texture sort - costs no GL calls here).
         BindTexture2D(0, mesh.DiffuseTexture);
@@ -4079,11 +4200,11 @@ public class GlRenderer : IDisposable
         BindTexture2D(13, 0);
 
         // Terrain: bind the layer diffuses over the units the terrain draw doesn't otherwise read.
-        _shader.SetBool("u_isTerrain", mesh.IsTerrain);
+        shader.SetBool("u_isTerrain", mesh.IsTerrain);
         int layerCount = mesh.IsTerrain ? Math.Min(mesh.TerrainLayerCount, TerrainLayerUnits.Length) : 0;
-        _shader.SetInt("u_terrainLayerCount", layerCount);
-        _shader.SetInt("u_terrainBlendMode", mesh.IsTerrain ? (int)mesh.TerrainBlend : 0);
-        _shader.SetBool("u_terrainBaseNormal", mesh.IsTerrain && mesh.TerrainHasBaseNormal);
+        shader.SetInt("u_terrainLayerCount", layerCount);
+        shader.SetInt("u_terrainBlendMode", mesh.IsTerrain ? (int)mesh.TerrainBlend : 0);
+        shader.SetBool("u_terrainBaseNormal", mesh.IsTerrain && mesh.TerrainHasBaseNormal);
         int normalMask = 0;
         for (int i = 0; i < Math.Min(layerCount, _terrainLayerNormalSlots); i++)
         {
@@ -4092,78 +4213,78 @@ public class GlRenderer : IDisposable
             normalMask |= 1 << i;
             BindTexture2D(TerrainLayerNormalFirstUnit + i, h);
         }
-        _shader.SetInt("u_terrainLayerNormalMask", normalMask);
+        shader.SetInt("u_terrainLayerNormalMask", normalMask);
         for (int i = 0; i < layerCount; i++)
         {
             BindTexture2D(TerrainLayerUnits[i], mesh.TerrainLayerTextures[i]);
         }
 
         // Water: the per-vertex sky reflection (basic.vert).
-        _shader.SetBool("u_isWater", mesh.IsWater);
+        shader.SetBool("u_isWater", mesh.IsWater);
         if (mesh.IsWater)
         {
             var sky = SkyColor ?? ClearColor;
             var refl = mesh.WaterReflectionColor * mesh.WaterReflectivity;
-            if (mesh.WaterReflectsSky) _shader.SetVector3("u_waterReflected", sky.X, sky.Y, sky.Z);
-            else _shader.SetVector3("u_waterReflected", refl.X, refl.Y, refl.Z);
+            if (mesh.WaterReflectsSky) shader.SetVector3("u_waterReflected", sky.X, sky.Y, sky.Z);
+            else shader.SetVector3("u_waterReflected", refl.X, refl.Y, refl.Z);
             // The sky gradient (GlRenderer.SkyGradient): per pixel in basic.frag, for water that
             // reflects the sky. Keys are (colour, elevation in degrees); u_skyUpView (world up in view
             // space) is set once per frame with the view matrix.
             var grad = mesh.WaterReflectsSky ? SkyGradient : null;
             var keys = grad?.ShaderKeys;
             int keyCount = keys?.Count ?? 0;
-            _shader.SetInt("u_skyKeyCount", keyCount);
+            shader.SetInt("u_skyKeyCount", keyCount);
             if (keyCount > 0)
             {
                 for (int i = 0; i < keyCount; i++)
                 {
                     var kc = keys![i].Color;
-                    _shader.SetVector4($"u_skyKeys[{i}]", kc.X, kc.Y, kc.Z, keys[i].ElevationDegrees);
+                    shader.SetVector4($"u_skyKeys[{i}]", kc.X, kc.Y, kc.Z, keys[i].ElevationDegrees);
                 }
             }
-            _shader.SetFloat("u_waterFresnel", mesh.WaterFresnel);
-            _shader.SetFloat("u_waterNoiseFalloff", mesh.WaterNoiseFalloff);
+            shader.SetFloat("u_waterFresnel", mesh.WaterFresnel);
+            shader.SetFloat("u_waterNoiseFalloff", mesh.WaterNoiseFalloff);
             bool sceneDepth = mesh.WaterSceneDepth && _waterDepthBound;
-            _shader.SetBool("u_waterSceneDepth", sceneDepth);
+            shader.SetBool("u_waterSceneDepth", sceneDepth);
             if (sceneDepth)
             {
-                _shader.SetVector3("u_waterShallow", mesh.WaterShallowColor.X, mesh.WaterShallowColor.Y, mesh.WaterShallowColor.Z);
-                _shader.SetVector3("u_waterDeep", mesh.WaterDeepColor.X, mesh.WaterDeepColor.Y, mesh.WaterDeepColor.Z);
-                _shader.SetVector3("u_waterFog", mesh.WaterFogNear, mesh.WaterFogFar, mesh.WaterFogAmount);
-                _shader.SetVector3("u_waterSun", mesh.WaterSunSpecularPower, mesh.WaterSunSpecularMagnitude,
+                shader.SetVector3("u_waterShallow", mesh.WaterShallowColor.X, mesh.WaterShallowColor.Y, mesh.WaterShallowColor.Z);
+                shader.SetVector3("u_waterDeep", mesh.WaterDeepColor.X, mesh.WaterDeepColor.Y, mesh.WaterDeepColor.Z);
+                shader.SetVector3("u_waterFog", mesh.WaterFogNear, mesh.WaterFogFar, mesh.WaterFogAmount);
+                shader.SetVector3("u_waterSun", mesh.WaterSunSpecularPower, mesh.WaterSunSpecularMagnitude,
                     mesh.WaterDepthSpecularLighting);
             }
             else if (mesh.DistantLod == World.LodKind.Water)
             {
                 // LOD water (GlWorldFactory.ApplyLodWaterMaterial): the body colour's two ends and the
                 // sun specular, for the LOD technique's per-pixel terms in basic.frag (u_lodKind 4).
-                _shader.SetVector3("u_waterShallow", mesh.WaterShallowColor.X, mesh.WaterShallowColor.Y, mesh.WaterShallowColor.Z);
-                _shader.SetVector3("u_waterDeep", mesh.WaterDeepColor.X, mesh.WaterDeepColor.Y, mesh.WaterDeepColor.Z);
-                _shader.SetVector3("u_waterSun", mesh.WaterSunSpecularPower, mesh.WaterSunSpecularMagnitude, 0f);
+                shader.SetVector3("u_waterShallow", mesh.WaterShallowColor.X, mesh.WaterShallowColor.Y, mesh.WaterShallowColor.Z);
+                shader.SetVector3("u_waterDeep", mesh.WaterDeepColor.X, mesh.WaterDeepColor.Y, mesh.WaterDeepColor.Z);
+                shader.SetVector3("u_waterSun", mesh.WaterSunSpecularPower, mesh.WaterSunSpecularMagnitude, 0f);
             }
         }
-        else _shader.SetBool("u_waterSceneDepth", false);
+        else shader.SetBool("u_waterSceneDepth", false);
 
         // Projected material (snow/ash/moss from a host's material object). Its two textures ride
         // the first two terrain layer-normal units, which no non-terrain draw samples, so the
         // shader's sampler count does not grow. Needs those units to exist on this context.
         bool projected = mesh.HasProjectedMaterial && !mesh.IsTerrain && mesh.ProjectedNoiseTexture != 0
                          && _terrainLayerNormalSlots >= 2;
-        _shader.SetBool("u_hasProjected", projected);
+        shader.SetBool("u_hasProjected", projected);
         // Distant LOD: 0 none, 1 terrain, 2 objects, 3 trees, 4 water. Terrain LOD's noise texture rides the
         // projected-noise unit (no LOD mesh is projected or terrain).
         int lodKind = mesh.DistantLod is { } lk ? (int)lk + 1 : 0;
-        _shader.SetInt("u_lodKind", lodKind);
+        shader.SetInt("u_lodKind", lodKind);
         // Near-field grass (GlMesh.IsGrass): instanced, with the engine's grass shading and distance fade.
         bool grass = mesh.IsGrass && mesh.InstanceVbo != 0;
-        _shader.SetBool("u_grass", grass);
+        shader.SetBool("u_grass", grass);
         if (grass)
         {
-            _shader.SetBool("u_grassVertexLit", mesh.GrassVertexLit);
-            _shader.SetVector2("u_grassFade", mesh.GrassFadeStart, Math.Max(mesh.GrassFadeRange, 1e-3f));
+            shader.SetBool("u_grassVertexLit", mesh.GrassVertexLit);
+            shader.SetVector2("u_grassFade", mesh.GrassFadeStart, Math.Max(mesh.GrassFadeRange, 1e-3f));
         }
         bool lodNoise = lodKind == 1 && !projected && !mesh.IsTerrain && mesh.LodNoiseTexture != 0 && _terrainLayerNormalSlots >= 1;
-        _shader.SetBool("u_lodHasNoise", lodNoise);
+        shader.SetBool("u_lodHasNoise", lodNoise);
         if (lodNoise)
         {
             BindTexture2D(TerrainLayerNormalFirstUnit, mesh.LodNoiseTexture);
@@ -4173,100 +4294,100 @@ public class GlRenderer : IDisposable
             BindTexture2D(TerrainLayerNormalFirstUnit, mesh.ProjectedNoiseTexture);
             BindTexture2D(TerrainLayerNormalFirstUnit + 1, mesh.ProjectedDiffuseTexture);
             var pd = mesh.ProjectedDirection;
-            _shader.SetVector3("u_projectedDir", pd.X, pd.Y, pd.Z);
+            shader.SetVector3("u_projectedDir", pd.X, pd.Y, pd.Z);
             var pp = mesh.ProjectedParams;
-            _shader.SetVector4("u_projectedParams", pp.X, pp.Y, pp.Z, pp.W);
+            shader.SetVector4("u_projectedParams", pp.X, pp.Y, pp.Z, pp.W);
             var pc = mesh.ProjectedColor;
-            _shader.SetVector3("u_projectedColor", pc.X, pc.Y, pc.Z);
-            _shader.SetFloat("u_projectedDiffuseTiling", mesh.ProjectedDiffuseTiling);
-            _shader.SetBool("u_projectedHasDiffuse", mesh.ProjectedDiffuseTexture != 0);
+            shader.SetVector3("u_projectedColor", pc.X, pc.Y, pc.Z);
+            shader.SetFloat("u_projectedDiffuseTiling", mesh.ProjectedDiffuseTiling);
+            shader.SetBool("u_projectedHasDiffuse", mesh.ProjectedDiffuseTexture != 0);
         }
         GL.ActiveTexture(TextureUnit.Texture0);
 
         // Set material flags
-        _shader.SetBool("has_normal_map", mesh.HasNormalMap);
-        _shader.SetBool("has_skin_map", mesh.HasSkinMap);
-        _shader.SetBool("has_specular", mesh.HasSpecular);
-        _shader.SetBool("has_specular_map", mesh.HasSpecularMap);
-        _shader.SetBool("has_face_tint_map", mesh.HasFaceTintMap);
-        _shader.SetBool("has_greyscale_to_palette", mesh.HasGreyscaleToPalette);
-        _shader.SetBool("has_tint_color", mesh.HasTintColor);
-        _shader.SetBool("has_emissive", mesh.HasEmissive);
-        _shader.SetBool("has_glow_map", mesh.HasGlowMap);
-        _shader.SetBool("is_model_space", mesh.IsModelSpace);
-        _shader.SetBool("has_hair_soft_lighting", mesh.HasHairSoftLighting);
-        _shader.SetBool("has_soft_lighting", mesh.HasSoftLighting);
-        _shader.SetBool("has_rim_lighting", mesh.HasRimLighting);
-        _shader.SetBool("has_vertex_colors", mesh.HasVertexColors);
-        _shader.SetBool("vertex_alpha_is_wind", mesh.VertexAlphaIsWindWeight);
-        _shader.SetBool("has_environment_map", mesh.HasEnvironmentMap);
-        _shader.SetBool("has_env_mask", mesh.HasEnvMask);
-        _shader.SetBool("is_env_map_2d", mesh.IsEnvMap2D);
-        _shader.SetBool("has_detail_map", mesh.HasDetailMap);
-        _shader.SetBool("is_eye", mesh.IsEye);
-        _shader.SetBool("use_alpha_test", mesh.UseAlphaTest);
-        _shader.SetBool("is_face_shape", mesh.IsFaceShape);
-        _shader.SetBool("is_skin", mesh.IsSkinShape);
-        _shader.SetFloat("skin_tint_alpha", mesh.SkinTintAlpha);
-        _shader.SetBool("is_face_empty_detail", mesh.IsFaceWithEmptyDetailSlot);
-        _shader.SetBool("is_hair_tint", mesh.IsHairTintShader);
+        shader.SetBool("has_normal_map", mesh.HasNormalMap);
+        shader.SetBool("has_skin_map", mesh.HasSkinMap);
+        shader.SetBool("has_specular", mesh.HasSpecular);
+        shader.SetBool("has_specular_map", mesh.HasSpecularMap);
+        shader.SetBool("has_face_tint_map", mesh.HasFaceTintMap);
+        shader.SetBool("has_greyscale_to_palette", mesh.HasGreyscaleToPalette);
+        shader.SetBool("has_tint_color", mesh.HasTintColor);
+        shader.SetBool("has_emissive", mesh.HasEmissive);
+        shader.SetBool("has_glow_map", mesh.HasGlowMap);
+        shader.SetBool("is_model_space", mesh.IsModelSpace);
+        shader.SetBool("has_hair_soft_lighting", mesh.HasHairSoftLighting);
+        shader.SetBool("has_soft_lighting", mesh.HasSoftLighting);
+        shader.SetBool("has_rim_lighting", mesh.HasRimLighting);
+        shader.SetBool("has_vertex_colors", mesh.HasVertexColors);
+        shader.SetBool("vertex_alpha_is_wind", mesh.VertexAlphaIsWindWeight);
+        shader.SetBool("has_environment_map", mesh.HasEnvironmentMap);
+        shader.SetBool("has_env_mask", mesh.HasEnvMask);
+        shader.SetBool("is_env_map_2d", mesh.IsEnvMap2D);
+        shader.SetBool("has_detail_map", mesh.HasDetailMap);
+        shader.SetBool("is_eye", mesh.IsEye);
+        shader.SetBool("use_alpha_test", mesh.UseAlphaTest);
+        shader.SetBool("is_face_shape", mesh.IsFaceShape);
+        shader.SetBool("is_skin", mesh.IsSkinShape);
+        shader.SetFloat("skin_tint_alpha", mesh.SkinTintAlpha);
+        shader.SetBool("is_face_empty_detail", mesh.IsFaceWithEmptyDetailSlot);
+        shader.SetBool("is_hair_tint", mesh.IsHairTintShader);
 
         // Per-shape texture visibility toggles
-        _shader.SetBool("u_enableDiffuse", mesh.DiffuseEnabled);
-        _shader.SetBool("u_enableNormal", mesh.NormalEnabled);
-        _shader.SetBool("u_enableSkin", mesh.SkinEnabled);
-        _shader.SetBool("u_enableSpecular", mesh.SpecularEnabled);
-        _shader.SetBool("u_enableFaceTint", mesh.FaceTintEnabled);
-        _shader.SetBool("u_enableDetail", mesh.DetailEnabled);
-        _shader.SetBool("u_enableEnvMap", mesh.EnvMapEnabled);
-        _shader.SetBool("u_enableEmissive", mesh.EmissiveEnabled);
-        _shader.SetBool("u_enableTintColor", mesh.TintColorEnabled);
+        shader.SetBool("u_enableDiffuse", mesh.DiffuseEnabled);
+        shader.SetBool("u_enableNormal", mesh.NormalEnabled);
+        shader.SetBool("u_enableSkin", mesh.SkinEnabled);
+        shader.SetBool("u_enableSpecular", mesh.SpecularEnabled);
+        shader.SetBool("u_enableFaceTint", mesh.FaceTintEnabled);
+        shader.SetBool("u_enableDetail", mesh.DetailEnabled);
+        shader.SetBool("u_enableEnvMap", mesh.EnvMapEnabled);
+        shader.SetBool("u_enableEmissive", mesh.EmissiveEnabled);
+        shader.SetBool("u_enableTintColor", mesh.TintColorEnabled);
 
         // Set material properties
-        _shader.SetFloat("alpha_threshold", mesh.AlphaThreshold);
-        _shader.SetFloat("material_alpha", mesh.MaterialAlpha);
-        _shader.SetFloat("u_depthBias", mesh.DepthBias);
-        _shader.SetFloat("greyscaleToPaletteScale", mesh.GreyscaleToPaletteScale);
-        _shader.SetVector3("tint_color", mesh.TintColor.X, mesh.TintColor.Y, mesh.TintColor.Z);
-        _shader.SetFloat("hair_authored_tint_min", mesh.HairAuthoredTintMin);
-        _shader.SetFloat("materialGlossiness", mesh.MaterialGlossiness);
-        _shader.SetFloat("materialSpecularStrength", mesh.MaterialSpecularStrength);
-        _shader.SetVector3("specularColor", mesh.SpecularColor.X, mesh.SpecularColor.Y, mesh.SpecularColor.Z);
-        _shader.SetFloat("rimlightPower", mesh.RimlightPower);
-        _shader.SetFloat("subsurfaceRolloff", mesh.SubsurfaceRolloff);
-        _shader.SetVector3("emissiveColor", mesh.EmissiveColor.X, mesh.EmissiveColor.Y, mesh.EmissiveColor.Z);
-        _shader.SetFloat("emissiveMultiple", mesh.EmissiveMultiple);
+        shader.SetFloat("alpha_threshold", mesh.AlphaThreshold);
+        shader.SetFloat("material_alpha", mesh.MaterialAlpha);
+        shader.SetFloat("u_depthBias", mesh.DepthBias);
+        shader.SetFloat("greyscaleToPaletteScale", mesh.GreyscaleToPaletteScale);
+        shader.SetVector3("tint_color", mesh.TintColor.X, mesh.TintColor.Y, mesh.TintColor.Z);
+        shader.SetFloat("hair_authored_tint_min", mesh.HairAuthoredTintMin);
+        shader.SetFloat("materialGlossiness", mesh.MaterialGlossiness);
+        shader.SetFloat("materialSpecularStrength", mesh.MaterialSpecularStrength);
+        shader.SetVector3("specularColor", mesh.SpecularColor.X, mesh.SpecularColor.Y, mesh.SpecularColor.Z);
+        shader.SetFloat("rimlightPower", mesh.RimlightPower);
+        shader.SetFloat("subsurfaceRolloff", mesh.SubsurfaceRolloff);
+        shader.SetVector3("emissiveColor", mesh.EmissiveColor.X, mesh.EmissiveColor.Y, mesh.EmissiveColor.Z);
+        shader.SetFloat("emissiveMultiple", mesh.EmissiveMultiple);
         // Effective cubemap scale, selected host-side by SHADER TYPE (only
         // BSLSP_EYE uses eyeCubemapScale in-engine). Not keyed on is_eye:
         // ENVMAP-typed eyeballs classified IsEye for AO/catchlight purposes
         // still take their authored envMapScale, matching the engine.
-        _shader.SetFloat("envMapScale",
+        shader.SetFloat("envMapScale",
             mesh.UseEyeCubemapScale ? mesh.EyeCubemapScale : mesh.EnvMapScale);
-        _shader.SetVector2("u_uvScale", mesh.UvScale.X, mesh.UvScale.Y);
-        _shader.SetVector2("u_uvOffset", mesh.UvOffset.X, mesh.UvOffset.Y);
+        shader.SetVector2("u_uvScale", mesh.UvScale.X, mesh.UvScale.Y);
+        shader.SetVector2("u_uvOffset", mesh.UvOffset.X, mesh.UvOffset.Y);
 
         // Effect shader (BSEffectShaderProperty). Pushed for every mesh so the flag never leaks
         // from a previous draw; the rest only for effect shapes.
-        _shader.SetBool("u_isEffect", mesh.IsEffectShader);
+        shader.SetBool("u_isEffect", mesh.IsEffectShader);
         if (mesh.IsEffectShader)
         {
             var ebc = mesh.EffectBaseColor;
-            _shader.SetVector4("u_effectBaseColor", ebc.X, ebc.Y, ebc.Z, ebc.W);
-            _shader.SetFloat("u_effectBaseColorScale", mesh.EffectBaseColorScale);
-            _shader.SetFloat("u_effectLightingInfluence", mesh.EffectLightingInfluence);
-            _shader.SetBool("u_effectLit", mesh.EffectLit);
-            _shader.SetBool("u_effectHasTexture", mesh.EffectHasSourceTexture);
+            shader.SetVector4("u_effectBaseColor", ebc.X, ebc.Y, ebc.Z, ebc.W);
+            shader.SetFloat("u_effectBaseColorScale", mesh.EffectBaseColorScale);
+            shader.SetFloat("u_effectLightingInfluence", mesh.EffectLightingInfluence);
+            shader.SetBool("u_effectLit", mesh.EffectLit);
+            shader.SetBool("u_effectHasTexture", mesh.EffectHasSourceTexture);
             bool palette = mesh.EffectGreyscaleTexture != 0;
-            _shader.SetBool("u_effectGreyscaleColor", palette && mesh.EffectGreyscaleToColor);
-            _shader.SetBool("u_effectGreyscaleAlpha", palette && mesh.EffectGreyscaleToAlpha);
-            _shader.SetBool("u_effectFalloff", mesh.EffectUseFalloff);
+            shader.SetBool("u_effectGreyscaleColor", palette && mesh.EffectGreyscaleToColor);
+            shader.SetBool("u_effectGreyscaleAlpha", palette && mesh.EffectGreyscaleToAlpha);
+            shader.SetBool("u_effectFalloff", mesh.EffectUseFalloff);
             var efd = mesh.EffectFalloff;
-            _shader.SetVector4("u_effectFalloffData", efd.X, efd.Y, efd.Z, efd.W);
-            _shader.SetFloat("u_effectSoftDepth", mesh.EffectSoftFalloffDepth);
-            _shader.SetBool("u_effectClampS", mesh.EffectClampS);
-            _shader.SetBool("u_effectClampT", mesh.EffectClampT);
+            shader.SetVector4("u_effectFalloffData", efd.X, efd.Y, efd.Z, efd.W);
+            shader.SetFloat("u_effectSoftDepth", mesh.EffectSoftFalloffDepth);
+            shader.SetBool("u_effectClampS", mesh.EffectClampS);
+            shader.SetBool("u_effectClampT", mesh.EffectClampT);
             // A shape really turned toward the camera evaluates its falloff on its own normal.
-            _shader.SetInt("u_effectBillboard", IsBillboarded(mesh) ? 0 : mesh.EffectBillboard);
+            shader.SetInt("u_effectBillboard", IsBillboarded(mesh) ? 0 : mesh.EffectBillboard);
         }
         // SLSF1_ZBuffer_Test clear (effect shapes only): no depth comparison for this draw.
         bool noDepthTest = mesh.IsEffectShader && !mesh.EffectDepthTest;
@@ -4279,32 +4400,126 @@ public class GlRenderer : IDisposable
         else
             GL.Enable(EnableCap.CullFace);
 
-        // Draw
-        ApplyMeshModel(_shader!, mesh, _frameModel);
-        SetLodCutUniforms(_shader!, mesh);
-        BindMeshVao(mesh);
-        if (mesh.IsGrass && mesh.InstanceVbo != 0)
+    }
+
+    // ---- MDI batching (opaque + alpha-test passes; GL 4.3+ only) ----
+
+    /// <summary>Routes a pooled mesh into its material batch. The material key is
+    /// computed once per mesh and interned, so the per-frame cost is an int compare
+    /// plus a list append.</summary>
+    private void AddToMdiBatch(GlMesh mesh)
+    {
+        if (mesh.MaterialBatchId < 0)
         {
-            if (mesh.InstanceCount > 0)
+            var bytes = new byte[GlDrawBatching.MaxKeyBytes];
+            int len = GlDrawBatching.WriteMaterialKey(mesh, bytes);
+            Array.Resize(ref bytes, len);
+            ulong hash = GlDrawBatching.Hash(bytes);
+            var entry = new GlDrawBatching.KeyEntry(hash, bytes);
+            if (!_materialKeys.TryGetValue(entry, out int id))
             {
-                GL.DrawElementsInstanced(PrimitiveType.Triangles, mesh.IndexCount,
-                    DrawElementsType.UnsignedInt, IndexPointer(mesh), mesh.InstanceCount);
-                DrawCallsMain++;
+                id = _materialKeys.Count;
+                _materialKeys[entry] = id;
+            }
+            mesh.MaterialKeyBytes = bytes;
+            mesh.MaterialKeyHash = hash;
+            mesh.MaterialBatchId = id;
+        }
+        if (!_mdiBatches.TryGetValue(mesh.MaterialBatchId, out var list))
+        {
+            list = new List<GlMesh>();
+            _mdiBatches[mesh.MaterialBatchId] = list;
+        }
+        if (list.Count == 0) _mdiUsedBatches.Add(mesh.MaterialBatchId);
+        list.Add(mesh);
+    }
+
+    /// <summary>Draws the batches accumulated by <see cref="AddToMdiBatch"/>: one
+    /// material-state push per batch (from its representative mesh), one upload of the
+    /// per-draw model matrices and indirect commands, then one
+    /// glMultiDrawElementsIndirect per batch through the pool's VAO. All batched meshes
+    /// are pooled, so the whole flush binds one VAO.</summary>
+    private void FlushMdiBatches()
+    {
+        MdiBatchesLastFrame += _mdiUsedBatches.Count;
+        if (_mdiUsedBatches.Count == 0) return;
+        int draws = 0;
+        foreach (var id in _mdiUsedBatches) draws += _mdiBatches[id].Count;
+        EnsureMdiCapacity(draws);
+
+        // Per-draw data: the model matrix (ModelTransform composed with the pass's
+        // shared model) and the DrawElementsIndirectCommand. baseInstance indexes the
+        // matrix slot; the shader reads u_drawModels[gl_BaseInstance + gl_DrawID].
+        int drawIndex = 0;
+        foreach (var id in _mdiUsedBatches)
+        {
+            foreach (var mesh in _mdiBatches[id])
+            {
+                var m = mesh.ModelTransform is { } bp ? bp * _frameModel : _frameModel;
+                var dst = _mdiMatrices.AsSpan(drawIndex * 16, 16);
+                dst[0] = m.Row0.X; dst[1] = m.Row0.Y; dst[2] = m.Row0.Z; dst[3] = m.Row0.W;
+                dst[4] = m.Row1.X; dst[5] = m.Row1.Y; dst[6] = m.Row1.Z; dst[7] = m.Row1.W;
+                dst[8] = m.Row2.X; dst[9] = m.Row2.Y; dst[10] = m.Row2.Z; dst[11] = m.Row2.W;
+                dst[12] = m.Row3.X; dst[13] = m.Row3.Y; dst[14] = m.Row3.Z; dst[15] = m.Row3.W;
+                int c = drawIndex * 5;
+                _mdiCommands[c + 0] = (uint)mesh.IndexCount;
+                _mdiCommands[c + 1] = 1;                    // instanceCount
+                _mdiCommands[c + 2] = (uint)mesh.IndexOffset;
+                _mdiCommands[c + 3] = 0;                    // baseVertex (indices are rebased)
+                _mdiCommands[c + 4] = 0;                    // baseInstance unused (NVIDIA: not per-command in MDI)
+                drawIndex++;
             }
         }
-        else
-        {
-            GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
-                DrawElementsType.UnsignedInt, IndexPointer(mesh));
-            DrawCallsMain++;
-        }
-        // No per-draw VAO unbind: the next mesh reuses the bound VAO (one bind per
-        // pass for pooled meshes), and Render() unbinds once at the end.
+        GL.BindBuffer(BufferTarget.ShaderStorageBuffer, _mdiMatrixBuffer);
+        GL.BufferSubData(BufferTarget.ShaderStorageBuffer, IntPtr.Zero,
+            drawIndex * 16 * sizeof(float), _mdiMatrices);
+        GL.BindBuffer(BufferTarget.DrawIndirectBuffer, _mdiCommandBuffer);
+        GL.BufferSubData(BufferTarget.DrawIndirectBuffer, IntPtr.Zero,
+            drawIndex * 5 * sizeof(uint), _mdiCommands);
+        GL.BindBufferBase(BufferRangeTarget.ShaderStorageBuffer, 0, _mdiMatrixBuffer);
 
-        // Restore culling default
-        if (mesh.IsDoubleSided)
-            GL.Enable(EnableCap.CullFace);
-        if (noDepthTest) GL.Enable(EnableCap.DepthTest);
+        BindVao(_geometryPool!.Vao);
+        _shaderMdi!.Use();
+        int cmdStart = 0;
+        foreach (var id in _mdiUsedBatches)
+        {
+            var list = _mdiBatches[id];
+            ApplyMeshMaterial(_shaderMdi, list[0]);
+            _shaderMdi.SetInt("u_batchFirst", cmdStart);
+            GL.MultiDrawElementsIndirect(PrimitiveType.Triangles, DrawElementsType.UnsignedInt,
+                (IntPtr)(cmdStart * 5 * sizeof(uint)), list.Count, 0);
+            DrawCallsMain += list.Count;
+            cmdStart += list.Count;
+            // Restore the GL state the representative's material push may have cleared,
+            // exactly as DrawMesh does after its draw - otherwise a double-sided or
+            // no-depth-test batch leaks its state into every later draw.
+            var rep = list[0];
+            if (rep.IsDoubleSided) GL.Enable(EnableCap.CullFace);
+            if (rep.IsEffectShader && !rep.EffectDepthTest) GL.Enable(EnableCap.DepthTest);
+            list.Clear();
+        }
+        _mdiUsedBatches.Clear();
+    }
+
+    /// <summary>(Re)allocates the MDI per-draw buffers for <paramref name="draws"/>
+    /// slots, doubling past the need.</summary>
+    private void EnsureMdiCapacity(int draws)
+    {
+        if (draws <= _mdiCapacity) return;
+        int cap = Math.Max(draws, Math.Max(1024, _mdiCapacity * 2));
+        if (_mdiMatrixBuffer != -1) GL.DeleteBuffer(_mdiMatrixBuffer);
+        if (_mdiCommandBuffer != -1) GL.DeleteBuffer(_mdiCommandBuffer);
+        _mdiMatrixBuffer = GL.GenBuffer();
+        GL.BindBuffer(BufferTarget.ShaderStorageBuffer, _mdiMatrixBuffer);
+        GL.BufferData(BufferTarget.ShaderStorageBuffer, new IntPtr(cap * 16 * sizeof(float)),
+            IntPtr.Zero, BufferUsageHint.DynamicDraw);
+        _mdiCommandBuffer = GL.GenBuffer();
+        GL.BindBuffer(BufferTarget.DrawIndirectBuffer, _mdiCommandBuffer);
+        GL.BufferData(BufferTarget.DrawIndirectBuffer, new IntPtr(cap * 5 * sizeof(uint)),
+            IntPtr.Zero, BufferUsageHint.DynamicDraw);
+        _mdiCapacity = cap;
+        _mdiMatrices = new float[cap * 16];
+        _mdiCommands = new uint[cap * 5];
     }
 
     // Once-per-render-lifetime guard so the diagnostic dump doesn't spam every
@@ -4513,6 +4728,11 @@ public class GlRenderer : IDisposable
             _meshListVersion = 0;
             _geometryPool?.Dispose();
             _geometryPool = null;
+            if (_mdiMatrixBuffer != -1) { GL.DeleteBuffer(_mdiMatrixBuffer); _mdiMatrixBuffer = -1; }
+            if (_mdiCommandBuffer != -1) { GL.DeleteBuffer(_mdiCommandBuffer); _mdiCommandBuffer = -1; }
+            _mdiCapacity = 0;
+            _shaderMdi?.Dispose();
+            _shaderMdi = null;
             _currentVao = -1;
             _shader?.Dispose();
             _debugShader?.Dispose();
@@ -4646,6 +4866,10 @@ public class GlRenderer : IDisposable
         // calls. Host-held pooled meshes freeing their ranges afterwards no-op.
         _geometryPool?.Reset();
         _geometryPool = null;
+        _mdiMatrixBuffer = -1;
+        _mdiCommandBuffer = -1;
+        _mdiCapacity = 0;
+        _shaderMdi = null;
         _currentVao = -1;
         // Created once in Initialize() and deleted in Dispose(). It was missing here, so after a
         // context death the field kept a stale texture name: a later Dispose would then issue

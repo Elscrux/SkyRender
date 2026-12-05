@@ -70,7 +70,16 @@ internal sealed class WpfTextureBackend : IViewBackend
     {
         if (_started) return;
         _started = true;
-        _control.Start(new GLWpfControlSettings { MajorVersion = 3, MinorVersion = 3, RenderContinuously = _continuous, Samples = _samples });
+        // Newest core context first (4.6), 3.3 fallback: the renderer gates its GL
+        // 4.3+ paths on what the context actually exposes.
+        try
+        {
+            _control.Start(new GLWpfControlSettings { MajorVersion = 4, MinorVersion = 6, RenderContinuously = _continuous, Samples = _samples });
+        }
+        catch
+        {
+            _control.Start(new GLWpfControlSettings { MajorVersion = 3, MinorVersion = 3, RenderContinuously = _continuous, Samples = _samples });
+        }
         // GLWpfControl 4.x hooks its frame tick up in IsVisibleChanged, which never fires for a
         // control that is already visible when Start() runs: without this toggle no frame is drawn
         // until something else forces a redraw.

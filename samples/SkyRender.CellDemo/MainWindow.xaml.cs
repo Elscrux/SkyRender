@@ -544,7 +544,7 @@ public partial class MainWindow : Window
             using (var file = File.Create(path)) encoder.Save(file);
             _log.Info($"Saved {path} ({width} x {height}).");
             _log.Info(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"counters: main draws {_renderer!.DrawCallsMain} (culled {_renderer.CulledMain}), " +
+                $"counters: main draws {_renderer!.DrawCallsMain} (culled {_renderer.CulledMain}, mdi batches {_renderer.MdiBatchesLastFrame}), " +
                 $"sun shadow {_renderer.DrawCallsShadowSun}, point shadow {_renderer.DrawCallsShadowPoint} " +
                 $"(culled {_renderer.CulledShadow}), depth prepass {_renderer.DrawCallsDepthPrepass}, " +
                 $"render CPU {_renderer.LastRenderCpuMs:0.00} ms, " +

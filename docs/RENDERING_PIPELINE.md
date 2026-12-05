@@ -1861,6 +1861,56 @@ freeing afterwards become no-ops).
 This pool is the foundation the Phase 2 MDI path builds on: multi-draw indirect needs all of a
 batch's geometry behind one VAO, which is exactly what the pool provides.
 
+### Multi-draw indirect batching (GL 4.3+)
+
+`GlRenderer` can collapse the opaque and alpha-test passes into one
+`glMultiDrawElementsIndirect` per material batch (`EnableMultiDrawIndirect`, default on; the
+per-mesh path stays as the fallback and for everything the batcher excludes). Eligibility per
+draw: MDI active AND the mesh is pooled AND not billboarded (billboards are camera-dependent;
+terrain, grass and LOD-cell meshes are not pooled). Blend/tint passes stay per-mesh.
+
+- **Batch identity** (`Gl/GlDrawBatching.cs`): the key serializes every per-draw datum
+  `ApplyMeshMaterial` pushes — texture handles, terrain/water/projected/LOD/effect state, the
+  ~25 `has_*` flags, the 9 enable toggles, material parameters and the GL state toggles (cull
+  face, depth test). Computed once per mesh, cached on the `GlMesh`
+  (`InvalidateMaterialKey` for hosts that mutate material state after `AddMesh`), interned to a
+  small batch id; the per-frame grouping is then int compares. The only per-draw datum outside
+  the key is the model matrix.
+- **Per-draw matrices** ride a shader storage buffer (`u_drawModels[]`, std430, binding 0)
+  uploaded once per flush alongside the indirect command buffer
+  (`DrawElementsIndirectCommand`: count, instanceCount 1, firstIndex, baseVertex 0 — the pool's
+  rebased indices — baseInstance 0).
+- **Per-draw indexing — NVIDIA quirk**: the shader reads
+  `u_drawModels[u_batchFirst + gl_DrawID]`. `gl_BaseInstance` is deliberately NOT used: NVIDIA
+  drivers do not refresh it per command inside a `glMultiDrawElementsIndirect` call (every draw
+  after the first in a batch would read the first command's matrix). `gl_DrawID` does count
+  draws within the call correctly. `u_batchFirst` is a plain uniform set once per batch.
+- **Shader variant**: the MDI vertex shader is the same `basic.vert` compiled with
+  `USE_MDI`. NVIDIA rejects `gl_DrawID`/`gl_BaseInstance` under `#version 330` even with the
+  extension directives ("requires #version 460"), so the variant compiles as `#version 460
+  core` on a 4.6 context and `#version 430 core` + the two extension directives on 4.3. A
+  compile failure falls back to the per-mesh path rather than taking the renderer down.
+- **Cross-program uniform safety**: `GlShaderProgram.Set*` now binds its own program before
+  applying a uniform. Before this, a setter applied its location to *whatever program was
+  bound* — with two programs alive (per-mesh + MDI variant) the MDI code pushed uniforms to the
+  wrong program and NVIDIA raised `GL_INVALID_OPERATION` ("Wrong component type or count", its
+  message for a bad `glVertexAttribPointer`, which sent the investigation the wrong way for a
+  while). The renderer also resets the current-program tracker in `Initialize` (fresh context).
+- **State restore**: a batch's material push comes from its representative mesh; after the
+  batch's draw the renderer restores the GL state the push may have cleared (cull face, depth
+  test) exactly as `DrawMesh` does, so a double-sided or no-depth-test batch cannot leak state
+  into later draws.
+- **Counters**: `MdiBatchesLastFrame` reports the batches the last frame drew (batches ≪
+  meshes is the win). Measured on Riverwood 3×3+LOD (GTX 1070 Ti): 3,289 draws in 171 batches,
+  render CPU ~14 ms → ~5 ms on the same 4.6 context.
+- **Parity**: pixel-identical to the per-mesh path wherever depth resolution is unambiguous
+  (verified 0.0000% on a close Riverwood camera). At very long view distances (~11k units) the
+  two paths can differ on ~1% of pixels: 24-bit depth quantization makes overlapping
+  alpha-tested surfaces resolve to equal depth, LEQUAL lets the later draw win, and material
+  grouping reorders draws. This is the same class of artifact the Phase 1 texture sort
+  introduced relative to NIF order — both orderings are valid rasterizations; neither is "the"
+  answer at quantized-equal depth.
+
 ### Context capabilities
 
 `Gl/GlCapabilities.cs` queries the current context once (`Refresh`, called by

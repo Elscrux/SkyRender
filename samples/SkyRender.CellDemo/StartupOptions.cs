@@ -83,6 +83,7 @@ internal sealed class StartupOptions
     public SkyRender.Wpf.ViewHostMode? Host { get; private set; }
     public bool Continuous { get; private set; }
     public bool NoCull { get; private set; }
+    public bool NoMdi { get; private set; }
     public string? Bench { get; private set; }
     public double BenchSeconds { get; private set; } = 8;
     public string BenchTag { get; private set; } = "";
@@ -147,6 +148,7 @@ internal sealed class StartupOptions
                     break;
                 case "--continuous": o.Continuous = true; break;
                 case "--no-cull": o.NoCull = true; break;
+                case "--no-mdi": o.NoMdi = true; break;
                 case "--bench": o.Bench = Path.GetFullPath(Next()); break;
                 case "--bench-seconds": o.BenchSeconds = double.Parse(Next(), inv); break;
                 case "--bench-tag": o.BenchTag = Next(); break;

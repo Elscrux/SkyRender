@@ -47,7 +47,21 @@ public class GlShaderProgram : IDisposable
         GL.DeleteShader(fragmentShader);
     }
 
-    public void Use() => GL.UseProgram(Handle);
+    public void Use()
+    {
+        // Uniform setters rely on the program being bound; track the current program so
+        // Set* on alternating programs (per-mesh shader vs MDI variant) rebinds only when
+        // needed instead of trusting the caller to have used the right one last.
+        if (_currentProgram != Handle)
+        {
+            GL.UseProgram(Handle);
+            _currentProgram = Handle;
+        }
+    }
+
+    /// <summary>Clears the current-program tracker (new context or program teardown).</summary>
+    public static void ResetCurrentProgram() => _currentProgram = 0;
+    private static int _currentProgram;
 
     public int GetUniformLocation(string name)
     {
@@ -89,6 +103,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetInt(string name, int value)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastInt.TryGetValue(loc, out int last) && last == value) return;
         GL.Uniform1(loc, value);
@@ -97,6 +112,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetFloat(string name, float value)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastFloat.TryGetValue(loc, out float last) && last == value) return;
         GL.Uniform1(loc, value);
@@ -105,6 +121,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetVector2(string name, float x, float y)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastV2.TryGetValue(loc, out var last) && last == (x, y)) return;
         GL.Uniform2(loc, x, y);
@@ -113,6 +130,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetVector3(string name, float x, float y, float z)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastV3.TryGetValue(loc, out var last) && last == (x, y, z)) return;
         GL.Uniform3(loc, x, y, z);
@@ -121,6 +139,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetVector4(string name, float x, float y, float z, float w)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastV4.TryGetValue(loc, out var last) && last == (x, y, z, w)) return;
         GL.Uniform4(loc, x, y, z, w);
@@ -134,6 +153,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetMatrix4(string name, ref OpenTK.Mathematics.Matrix4 matrix)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastM4.TryGetValue(loc, out var last) && last == matrix) return;
         GL.UniformMatrix4(loc, false, ref matrix);
@@ -142,6 +162,7 @@ public class GlShaderProgram : IDisposable
 
     public void SetMatrix3(string name, ref OpenTK.Mathematics.Matrix3 matrix)
     {
+        Use();
         int loc = GetUniformLocation(name);
         if (_lastM3.TryGetValue(loc, out var last) && last == matrix) return;
         GL.UniformMatrix3(loc, false, ref matrix);
@@ -184,5 +205,27 @@ public class GlShaderProgram : IDisposable
         string vertSrc = ModuleResourceLocator.ReadShaderSource(shaderDirectory, vertFileName);
         string fragSrc = ModuleResourceLocator.ReadShaderSource(shaderDirectory, fragFileName);
         return new GlShaderProgram(vertSrc, fragSrc);
+    }
+
+    /// <summary>
+    /// As <see cref="Load"/>, with the sources' leading <c>#version</c> line replaced by
+    /// <paramref name="version"/> and <paramref name="defines"/> (one "#define/#extension"
+    /// per line, newline-terminated) injected after it — a variant of the same shader
+    /// (e.g. the MDI path's build of basic.vert, which needs #version 460 for
+    /// gl_DrawID/gl_BaseInstance where the 3.3 original compiles without them).
+    /// </summary>
+    public static GlShaderProgram LoadWithDefines(string? shaderDirectory, string vertFileName,
+        string fragFileName, string version, string defines)
+    {
+        string vertSrc = ReplaceVersion(ModuleResourceLocator.ReadShaderSource(shaderDirectory, vertFileName), version, defines);
+        string fragSrc = ReplaceVersion(ModuleResourceLocator.ReadShaderSource(shaderDirectory, fragFileName), version, defines);
+        return new GlShaderProgram(vertSrc, fragSrc);
+    }
+
+    private static string ReplaceVersion(string source, string version, string defines)
+    {
+        int nl = source.IndexOf('\n');
+        if (nl < 0 || !source.StartsWith("#version", StringComparison.Ordinal)) return version + "\n" + defines + source;
+        return version + "\n" + defines + source[(nl + 1)..];
     }
 }

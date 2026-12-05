@@ -109,11 +109,36 @@ it; the tool's word is not enough.
   position-dependent). Capacities are now stride-aligned and `Allocate` rejects unaligned
   vertex data. Verified: 24-position sweep on Alftand01, pooled build pixel-identical to the
   Phase 1 build at every position (0.000% diff), cull vs no-cull identical.
-- **Open (Phase 2):** multi-draw indirect per material batch on top of the pool (GL 4.3+,
-  per-draw data in an SSBO indexed by gl_DrawID), bindless textures (4.4+), persistent-mapped
-  per-frame buffers, PBO async texture streaming, compute-based culling feeding MDI. The Phase 1
-  per-mesh path stays as the fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps,
-  cell load time measurably down.
+- **Shipped (Phase 2, 2026-12-05):** multi-draw indirect per material batch on top of the pool
+  (GL 4.3+; see `docs/RENDERING_PIPELINE.md` "Multi-draw indirect batching"). Riverwood 3×3+LOD:
+  3,289 draws in 171 batches, render CPU ~14 → ~5 ms on the same 4.6 context. Per-mesh path
+  stays as the fallback (`--no-mdi` in CellDemo). Findings recorded along the way:
+  - NVIDIA rejects `gl_DrawID`/`gl_BaseInstance` under `#version 330` even with the extension
+    directives — the MDI variant compiles as `#version 460 core` (4.6) or `#version 430 core` +
+    extensions (4.3).
+  - NVIDIA does not refresh `gl_BaseInstance` per command inside a `glMultiDrawElementsIndirect`
+    call; the per-draw matrix index is `u_batchFirst + gl_DrawID` instead.
+  - `GlShaderProgram.Set*` applied uniforms to whatever program was bound; with the per-mesh and
+    MDI programs alive this pushed uniforms to the wrong program (NVIDIA surfaced it as
+    `GL_INVALID_OPERATION` "Wrong component type or count" during Initialize, which read like a
+    vertex-attrib problem). Every setter now binds its own program first.
+  - Parity: 0.0000% vs the per-mesh path at unambiguous depth; at ~11k-unit view distances ~1%
+    of pixels differ on depth-quantized coincident alpha-tested surfaces (LEQUAL + draw
+    reordering — same class as the Phase 1 texture sort's reordering vs NIF order).
+- **Open (Phase 2):** bindless textures (4.4+), persistent-mapped per-frame buffers, PBO async
+  texture streaming, compute-based culling feeding MDI. The Phase 1 per-mesh path stays as the
+  fallback. Targets: dense exterior (3×3 Riverwood + LOD) ≥ 60 fps, cell load time measurably
+  down. Compatibility rule: every fast path is runtime-gated per feature (version AND extension
+  flags via `GlCapabilities`) and must render pixel-identical to the GL 3.3 fallback — a 4.3
+  card gets MDI but not bindless; older cards keep today's path.
+- **Observed (2026-12-05, unresolved):** run-to-run lighting nondeterminism at some Alftand01
+  cameras: the same build flips between a fully-lit state and a state where large areas render
+  pure black (unlit — point-light contribution missing), ~93% of pixels differing. Both the
+  Phase 1 and Phase 2 builds flip together, so it is not a regression of the pool work; it does
+  not reproduce reliably (8/8 later runs lit) and did not correlate with launch method
+  (shell vs subprocess). Suspect the shadow dirty-flag/settle-frame interaction or an
+  uninitialized shadow-map sampling path. Revisit with fresh evidence if it reappears during
+  MDI validation (which does many back-to-back renders).
 - **Test:** `CullingParityTests` (offscreen pixel parity, shadow dirty flags, point-light
   scoping), `FrustumTests` (GL-free math) and `GlGeometryPoolTests` (pool allocation/rebase/
   growth, capability parsing) ship with the work; the offscreen render suite doubles as

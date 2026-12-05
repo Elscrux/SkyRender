@@ -25,9 +25,12 @@ public static class GlCapabilities
     /// <summary>GL_ARB_shader_storage_buffer_object (core 4.3): readable/writable
     /// shader buffers, used for per-draw data and compute culling.</summary>
     public static bool HasShaderStorageBuffers { get; private set; }
-    /// <summary>GL_ARB_shader_draw_parameters: gl_DrawID / gl_BaseInstance in the
-    /// shader, used to index per-draw data under MDI.</summary>
+    /// <summary>GL_ARB_shader_draw_parameters: gl_DrawID in the shader, used to index
+    /// per-draw data under MDI.</summary>
     public static bool HasShaderDrawParameters { get; private set; }
+    /// <summary>GL_ARB_shader_base_instance: gl_BaseInstance in the shader, the batch's
+    /// offset into the per-draw data under MDI.</summary>
+    public static bool HasShaderBaseInstance { get; private set; }
 
     /// <summary>Core 4.3 or newer (SSBOs, compute shaders, gl_DrawID via
     /// ARB_shader_draw_parameters semantics).</summary>
@@ -60,6 +63,7 @@ public static class GlCapabilities
         HasBindlessTextures = HasExtension("GL_ARB_bindless_texture");
         HasShaderStorageBuffers = IsAtLeast43 || HasExtension("GL_ARB_shader_storage_buffer_object");
         HasShaderDrawParameters = IsAtLeast43 || HasExtension("GL_ARB_shader_draw_parameters");
+        HasShaderBaseInstance = IsAtLeast46 || HasExtension("GL_ARB_shader_base_instance");
     }
 
     private static bool HasExtension(string name)

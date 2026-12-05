@@ -43,7 +43,24 @@ out vec2 v_waterTerms;
 out vec2 v_grass;
 
 // === UNIFORMS ===
+// Under the MDI path (USE_MDI, compiled by GlRenderer when the context supports
+// multi-draw indirect + gl_DrawID/gl_BaseInstance) the per-draw model matrix comes
+// from a shader storage buffer indexed by the draw: each batch's commands carry
+// baseInstance = the batch's first slot in the buffer, and gl_DrawID counts the draws
+// within the batch. The u_model uniform is unused there (the renderer still pushes it
+// for the representative mesh; the macro below shadows it).
+#ifdef USE_MDI
+layout (std430, binding = 0) readonly buffer DrawModels { mat4 u_drawModels[]; };
+// Per-draw model matrix: u_batchFirst is the batch's first slot in the buffer (set once
+// per batch by the renderer); gl_DrawID counts the draws within the batch's
+// glMultiDrawElementsIndirect call. gl_BaseInstance is deliberately NOT used: NVIDIA
+// drivers do not refresh it per command inside a multi-draw call, which misindexed
+// every draw after the first in each batch.
+uniform int u_batchFirst;
+#define u_model (u_drawModels[u_batchFirst + gl_DrawID])
+#else
 uniform mat4 u_model;
+#endif
 uniform mat4 u_view;
 uniform mat4 u_projection;
 uniform vec2 u_uvScale;

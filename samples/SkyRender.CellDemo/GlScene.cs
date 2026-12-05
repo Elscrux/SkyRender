@@ -69,6 +69,7 @@ internal sealed class GlScene : IDisposable
         else renderer.Sky = null;
         renderer.EnableShadows = scene.Data.SunShadows;
         renderer.EnableFrustumCulling = !StartupOptions.Current.NoCull;
+        renderer.EnableMultiDrawIndirect = !StartupOptions.Current.NoMdi;
         renderer.ShadowBounds = null;
         renderer.PointLights.Clear();
         foreach (var l in scene.Data.Lights)

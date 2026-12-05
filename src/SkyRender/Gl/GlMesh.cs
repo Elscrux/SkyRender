@@ -626,6 +626,25 @@ public class GlMesh : IDisposable
     internal int IndexOffset { get; private set; }
     private long _pooledVertexFloats;
     private long _pooledIndexInts;
+
+    // Material-batching cache (GlDrawBatching / the MDI path): the serialized per-draw
+    // material state and its interned batch id, computed once by the renderer and
+    // reused every frame. Hosts that mutate material state after AddMesh call
+    // InvalidateMaterialKey so the next frame re-derives them.
+    internal byte[]? MaterialKeyBytes;
+    internal ulong MaterialKeyHash;
+    internal int MaterialBatchId = -1;
+
+    /// <summary>Drops the cached material-batching key so the next frame recomputes it
+    /// from the mesh's current material state. Only needed for hosts that change
+    /// material properties after the mesh reached the renderer; the usual flow binds
+    /// materials before AddMesh, which the cache covers.</summary>
+    public void InvalidateMaterialKey()
+    {
+        MaterialKeyBytes = null;
+        MaterialKeyHash = 0;
+        MaterialBatchId = -1;
+    }
     public bool IsPooled => Pool != null;
 
     /// <summary>Moves this mesh's buffers into <paramref name="pool"/> and releases
