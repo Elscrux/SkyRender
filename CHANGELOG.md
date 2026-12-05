@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed (Phase 2: parallel distant-LOD loading)
+
+- Distant-LOD block builds run in parallel (`DistantLodLoader.Load`): the per-block BSA
+  extract + parse + mesh build (independent, GL-free, resolver thread-safe) now uses the
+  worker pool and merges in block order. LOD phase 3.9 s → 0.76 s on Riverwood 3×3+LOD;
+  cell load 12.4–14.8 s → ~9 s. Rendered output pixel-identical to the sequential build.
+
 ### Added (Phase 2: asynchronous texture uploads)
 
 - PBO-staged texture uploads (`Gl/GlPixelTransferRing.cs`): a fence-recycled ring of

@@ -125,6 +125,13 @@ it; the tool's word is not enough.
   - Parity: 0.0000% vs the per-mesh path at unambiguous depth; at ~11k-unit view distances ~1%
     of pixels differ on depth-quantized coincident alpha-tested surfaces (LEQUAL + draw
     reordering — same class as the Phase 1 texture sort's reordering vs NIF order).
+- **Shipped (Phase 2, 2026-12-05):** distant-LOD block builds run in parallel
+  (`DistantLodLoader.Load`). The 569 block builds of a Riverwood 3×3+LOD load were strictly
+  sequential (BSA extract + parse + mesh build per block, 3–30 ms each, ~3.6 s total); they are
+  independent and GL-free, and the asset resolver is thread-safe (per-file extraction locks,
+  Mutagen opens a fresh archive stream per read), so they now build on the worker pool and
+  merge in block order. LOD phase 3.9 s → 0.76 s; Riverwood load 12.4–14.8 s → ~9 s. Rendered
+  output pixel-identical to the sequential build (0.0000%).
 - **Shipped (Phase 2, 2026-12-05):** PBO-staged asynchronous texture uploads
   (`Gl/GlPixelTransferRing.cs`; see `docs/RENDERING_PIPELINE.md` "Asynchronous texture
   uploads"). Fence-recycled pixel-unpack ring; the compressed path's per-mip

@@ -81,13 +81,30 @@ public static class DistantLodLoader
             if (kind != LodKind.Terrain || terrain) data.BlocksSelected[kind] = blocks.Count;
             if (kind == LodKind.Terrain && water) data.BlocksSelected[LodKind.Water] = blocks.Count;
             int found = 0, withWater = 0;
-            foreach (var block in blocks)
+            // Blocks are independent (GL-free resolve + parse + build; the resolver is
+            // thread-safe with per-file extraction locks), so they build in parallel —
+            // the sequential loop was ~3.6 s of a Riverwood load. Results merge in block
+            // order, so the parts list stays ordered as the sequential loop produced it.
+            var blockParts = new List<LodMeshPart>[blocks.Count];
+            var blockErrors = new List<string>[blocks.Count];
+            var foundFlags = new bool[blocks.Count];
+            var waterFlags = new bool[blocks.Count];
+            Parallel.For(0, blocks.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) }, i =>
             {
-                var parts = BuildBlock(block, w, request.Kinds, treeTypes, request.LoadedCells, resolveDiskPath, reader,
-                    data.Errors, out bool blockFound, out bool blockWater);
-                if (blockFound) found++;
-                if (blockWater) withWater++;
-                data.Parts.AddRange(parts);
+                var localErrors = new List<string>();
+                var parts = BuildBlock(blocks[i], w, request.Kinds, treeTypes, request.LoadedCells, resolveDiskPath, reader,
+                    localErrors, out bool blockFound, out bool blockWater);
+                blockParts[i] = parts;
+                blockErrors[i] = localErrors;
+                foundFlags[i] = blockFound;
+                waterFlags[i] = blockWater;
+            });
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                data.Errors.AddRange(blockErrors[i]);
+                if (foundFlags[i]) found++;
+                if (waterFlags[i]) withWater++;
+                data.Parts.AddRange(blockParts[i]);
             }
             if (kind != LodKind.Terrain || terrain) data.BlocksFound[kind] = found;
             if (kind == LodKind.Terrain && water) data.BlocksFound[LodKind.Water] = withWater;
