@@ -56,6 +56,8 @@ namespace SkyRender.CellDemo;
 ///                       selection (CellStreamer): cells within --radius grid cells of the
 ///                       camera's cell load as it moves and unload when they leave it
 /// --radius N            the streaming radius in grid cells (default 2: a 5×5 Neighbourhood)
+/// --flicker N           after the scene settles, diff N consecutive frames pixel-by-pixel and
+///                       log each frame's renderer state; a static scene must not change
 /// </code>
 /// </summary>
 internal sealed class StartupOptions
@@ -101,8 +103,15 @@ internal sealed class StartupOptions
     public int StreamRadius { get; private set; } = 2;
     public bool TileNoGrass { get; private set; }
 
+    /// <summary>--flicker N: after the scene settles, capture N frames and log, per frame, a
+    /// pixel diff against the previous frame plus the renderer's draw state. A static scene must
+    /// produce zero changed pixels on every frame after the first; any change is a flicker, and
+    /// the accompanying draw counts say whether it came from visibility (draws/culled moved) or
+    /// from shader/state (draws stable, pixels moved).</summary>
+    public int Flicker { get; private set; }
+
     /// <summary>True when the run is scripted: no message boxes.</summary>
-    public bool Automated => Shot != null || Exit || Tile != null || Orbit != null || Bench != null;
+    public bool Automated => Shot != null || Exit || Tile != null || Orbit != null || Bench != null || Flicker > 0;
 
     public static StartupOptions Parse(string[] args)
     {
@@ -173,6 +182,7 @@ internal sealed class StartupOptions
                 case "--tile-no-grass": o.TileNoGrass = true; break;
                 case "--stream": o.Stream = true; break;
                 case "--radius": o.StreamRadius = int.Parse(Next(), inv); break;
+                case "--flicker": o.Flicker = int.Parse(Next(), inv); break;
                 default: CellLog.Instance.Info("Ignoring unknown argument " + args[i]); break;
             }
         }

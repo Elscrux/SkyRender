@@ -154,16 +154,21 @@ internal sealed class CellStreamer : IDisposable
             _log.LogMessage($"Streamed in {key.X}, {key.Y}");
         }
 
-        // Give every installing scene a slice of the budget.
-        double each = budgetMs;
+        // Install one scene at a time, nearest the camera first, within the budget.
+        // Splitting the budget across every installing scene leaves all of them
+        // half-installed for many seconds, which reads as the whole view flickering;
+        // completing one cell at a time reads as a cell arriving.
         lock (_lock)
         {
-            List<GlScene>? installing = null;
-            foreach (var scene in _scenes.Values)
-                if (!scene.Installed) (installing ??= new()).Add(scene);
-            if (installing is { } list && list.Count > 1) each = budgetMs / list.Count;
-            if (installing is not null)
-                foreach (var scene in installing) scene.Step(each);
+            GlScene? nearest = null;
+            int bestDist = int.MaxValue;
+            foreach (var pair in _scenes)
+            {
+                if (pair.Value.Installed) continue;
+                int d = Math.Max(Math.Abs(pair.Key.X - _cameraCell.X), Math.Abs(pair.Key.Y - _cameraCell.Y));
+                if (d < bestDist) { bestDist = d; nearest = pair.Value; }
+            }
+            nearest?.Step(budgetMs);
         }
 
         // Environment follows the camera's cell (weather, sky, sun shadows are global state).

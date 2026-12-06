@@ -70,6 +70,8 @@ internal sealed class CellViewport : OpenGlControlBase, ICustomHitTest
     private double _orbitRemaining;
     private string? _lastRenderError;    private long _lastOverlay;
     private double _fps;
+    private int _flickerCaptured;
+    private byte[]? _flickerPrev;
 
     /// <summary>Status text for the window's overlay (posted on the UI thread).</summary>
     public event Action<string>? Overlay;
@@ -195,9 +197,16 @@ internal sealed class CellViewport : OpenGlControlBase, ICustomHitTest
             int width = Math.Max(1, (int)(Bounds.Width * scaling));
             int height = Math.Max(1, (int)(Bounds.Height * scaling));
             _renderer.Render(_camera, width, height);
+            // Avalonia presents the render surface through D3D interop as soon as this method
+            // returns; unlike a WPF host there is no SwapBuffers to sync the queue first. A flush
+            // alone still let the compositor sample the texture mid-frame (leaves, grass and water
+            // popping for single frames), so block until the frame is actually complete before it
+            // is handed over.
+            GL.Finish();
             _lastRenderError = null;
 
             OverlayTick();
+            FlickerProbe(width, height);
             ShotAndExit(width, height);
         }
         catch (Exception ex)
@@ -275,11 +284,54 @@ internal sealed class CellViewport : OpenGlControlBase, ICustomHitTest
             PngWriter.SaveRgba(Path.GetFullPath(shot), buf, width, height);
             _session.Log.Info($"shot saved: {Path.GetFullPath(shot)} ({width}x{height})");
         }
-        if (!_exitRequested && _options.Exit && (_shotSaved || _options.Shot is null) && _orbitRemaining <= 0)
+        if (!_exitRequested && _options.Exit && (_shotSaved || _options.Shot is null) && _orbitRemaining <= 0
+            && (_options.Flicker <= 0 || _flickerCaptured >= _options.Flicker))
         {
             _exitRequested = true;   // once
             Dispatcher.UIThread.Post(() => (TopLevel.GetTopLevel(this) as Window)?.Close());
         }
+    }
+
+    /// <summary>
+    /// --flicker N: after the scene settles, diff each frame's framebuffer against the previous
+    /// one and log the changed-pixel count next to the renderer's draw state. A static scene must
+    /// report zero changed bytes on every frame after the first; a change with stable draw counts
+    /// points at shader/state, a change with moving draw counts at visibility (culling, MDI).
+    /// Runs before <see cref="ShotAndExit"/>, which waits for the capture to finish before exiting.
+    /// </summary>
+    private void FlickerProbe(int width, int height)
+    {
+        if (_options.Flicker <= 0 || _flickerCaptured >= _options.Flicker) return;
+        bool installed = _streamer is { } s ? s.CameraAreaInstalled : _scene is { Installed: true };
+        if (!installed || _settleFrames > 0) return;   // ShotAndExit consumes the settle frames
+
+        var buf = new byte[width * height * 4];
+        GL.ReadPixels(0, 0, width, height, PixelFormat.Rgba, PixelType.UnsignedByte, buf);
+        var r = _renderer!;
+        string row = $"flicker f{_flickerCaptured}: draws={r.DrawCallsMain} mdi={r.MdiBatchesLastFrame} " +
+                     $"culled={r.CulledMain} meshes={r.Meshes.Count} shadowDraws={r.DrawCallsShadowSun} " +
+                     $"pointShadowDraws={r.DrawCallsShadowPoint} cpu={r.LastRenderCpuMs:0.00}ms";
+        if (_flickerPrev is { } prev && prev.Length == buf.Length)
+        {
+            int changed = 0, first = -1, maxDelta = 0;
+            for (int i = 0; i < buf.Length; i++)
+            {
+                int d = Math.Abs(buf[i] - prev[i]);
+                if (d == 0) continue;
+                changed++;
+                if (first < 0) first = i;
+                if (d > maxDelta) maxDelta = d;
+            }
+            // firstByte/4 = pixel index; % (width*4) / 4 = column, / (width*4) = row (GL bottom-up).
+            row += changed > 0
+                ? $" changed={changed} firstPixel={first / 4} (col {first / 4 % width}, row {height - 1 - first / 4 / width}) maxDelta={maxDelta}"
+                : " changed=0";
+        }
+        _session.Log.LogMessage(row);
+        _flickerPrev = buf;
+        _flickerCaptured++;
+        if (_flickerCaptured >= _options.Flicker)
+            _session.Log.LogMessage($"flicker probe done: {_flickerCaptured} frames");
     }
 
     private void OverlayTick()
