@@ -188,6 +188,95 @@ public class CullingParityTests
     }
 
     [Fact]
+    public void Vertex_colored_alpha_blended_mesh_renders_its_vertex_color()
+    {
+        // The trigger-box visual: a vertex-colored, alpha-blended, emissive mesh with no
+        // diffuse texture. Its vertex color (and the emissive term over it) must reach the
+        // fragment shader — a black output means the color attribute never arrived.
+        OnGlThread(rig =>
+        {
+            int white = rig.Texture([255, 255, 255, 255]);
+            var background = rig.Frame();
+            var box = Rig.Quad(white);
+            box.HasVertexColors = true;
+            box.HasAlphaBlend = true;
+            box.MaterialAlpha = 0.6f;
+            box.HasEmissive = true;
+            box.EmissiveColor = new System.Numerics.Vector3(0.8f, 0.3f, 0.2f);
+            box.EmissiveMultiple = 3f;
+            // Red vertex color at floats 8-11 (the rig's V() writes white there).
+            box.Upload([.. Vc(-1, -1), .. Vc(1, -1), .. Vc(1, 1), .. Vc(-1, 1)], [0, 1, 2, 0, 2, 3]);
+            rig.Renderer.AddMesh(box);
+
+            var img = rig.Frame();
+            var p = Px(img, Size / 2, Size / 2);
+            var b = Px(background, Size / 2, Size / 2);
+            // Red-dominant: the vertex color's red channel must survive; a black or gray
+            // pixel means the color attribute read (0,0,0) in the shader.
+            p[0].Should().BeGreaterThan((byte)(b[0] + 40), "the red vertex color brightens the quad");
+            p[0].Should().BeGreaterThan((byte)(p[1] + 40), "green must not crush the red vertex color");
+            p[0].Should().BeGreaterThan((byte)(p[2] + 40), "blue must not crush the red vertex color");
+        });
+    }
+
+    // Same layout as V(), but with a red vertex color at floats 8-11.
+    private static float[] Vc(float x, float y) => [x, y, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0];
+
+    [Fact]
+    public void Initially_disabled_refs_draw_only_while_the_toggle_is_on()
+    {
+        OnGlThread(rig =>
+        {
+            int white = rig.Texture([255, 255, 255, 255]);
+            var disabled = Rig.Quad(white);
+            UploadQuad(disabled);
+            disabled.IsInitiallyDisabled = true;
+            rig.Renderer.AddMesh(disabled);
+
+            // Default (toggle off): the game-accurate view — the disabled reference draws nothing.
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(0, "initially disabled refs stay hidden while the toggle is off");
+
+            // Toggle on: the disabled reference draws like any mesh.
+            rig.Renderer.ShowDisabledRefs = true;
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(1, "the disabled reference draws while the toggle is on");
+
+            // And back off.
+            rig.Renderer.ShowDisabledRefs = false;
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(0, "the disabled reference hides again");
+        });
+    }
+
+    [Fact]
+    public void Editor_markers_draw_only_while_the_toggle_is_on()
+    {
+        OnGlThread(rig =>
+        {
+            int white = rig.Texture([255, 255, 255, 255]);
+            var marker = Rig.Quad(white);
+            UploadQuad(marker);
+            marker.IsEditorMarker = true;
+            rig.Renderer.AddMesh(marker);
+
+            // Default (toggle off): the game-accurate view — the marker draws nothing.
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(0, "editor markers stay hidden while the toggle is off");
+
+            // Toggle on: the marker draws like any mesh.
+            rig.Renderer.ShowEditorMarkers = true;
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(1, "the marker draws while the toggle is on");
+
+            // And back off.
+            rig.Renderer.ShowEditorMarkers = false;
+            rig.Frame();
+            rig.Renderer.DrawCallsMain.Should().Be(0, "the marker hides again");
+        });
+    }
+
+    [Fact]
     public void Two_pooled_meshes_draw_with_rebased_indices()
     {
         // Regression: the pool originally rebased a mesh's indices by its FLOAT

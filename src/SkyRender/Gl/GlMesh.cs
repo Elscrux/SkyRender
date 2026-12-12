@@ -294,9 +294,25 @@ public class GlMesh : IDisposable
     /// which combines the two.</summary>
     public bool IsHiddenByHost { get; set; }
 
+    /// <summary>An editor marker shape (a Creation Kit pick handle like the
+    /// <c>EditorMarker</c> BSTriShapes). The game never draws these; the renderer draws them
+    /// only while <see cref="GlRenderer.ShowEditorMarkers"/> is on (the viewport's view
+    /// options toggle it). The viewport's picker picks them either way — that is their whole
+    /// purpose: the handle a click selects the reference through.</summary>
+    public bool IsEditorMarker { get; set; }
+
+    /// <summary>A shape of a reference the game would not enable at start (the initially
+    /// disabled flag, or an enable-parent chain that resolves disabled). The renderer draws
+    /// it only while <see cref="GlRenderer.ShowDisabledRefs"/> is on (the viewport's view
+    /// options toggle it), and the picker picks it only then — hidden disabled references
+    /// must not swallow clicks, like hidden markers.</summary>
+    public bool IsInitiallyDisabled { get; set; }
+
     /// <summary>Master visibility gate for all render passes: visible only when
     /// not culled (<see cref="IsRendering"/>) and not hidden by the host
-    /// (<see cref="IsHiddenByHost"/>).</summary>
+    /// (<see cref="IsHiddenByHost"/>). Editor markers pass this gate and are excluded
+    /// from the draw lists by the renderer's <see cref="GlRenderer.ShowEditorMarkers"/>
+    /// toggle instead, so showing them is a runtime switch, not a per-mesh flag.</summary>
     public bool ShouldRender => IsRendering && !IsHiddenByHost && !LodKindHidden;
 
     /// <summary>Per-triangle biped slot (30-61, 0 = none) of each triangle's dismember partition,
@@ -380,6 +396,19 @@ public class GlMesh : IDisposable
     // the solid surface. Hosts toggle this per mesh to outline selected shapes
     // over the solid surface.
     public bool ShowWireframe { get; set; } = false;
+
+    // When true, the outline pass draws this mesh's silhouette as a flat-color
+    // rim (inverted hull: backfaces extruded along their normals, front faces
+    // culled). Hosts toggle this per mesh to outline selected shapes.
+    public bool ShowOutline { get; set; } = false;
+
+    // Per-mesh outline color, overriding the renderer's OutlineColor for this
+    // mesh. Null = use the renderer's.
+    public System.Numerics.Vector3? OutlineColor { get; set; }
+
+    // Outline width in screen pixels (the pass keeps it constant as the camera
+    // moves).
+    public float OutlineThickness { get; set; } = 2f;
 
     // When true, the mesh is SKIPPED in the solid passes (Pass 0/1/2) and
     // rendered ONLY as a wireframe (in the missing-texture wireframe color).

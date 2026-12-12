@@ -33,6 +33,8 @@ public class GlRenderer : IDisposable
     private GlShaderProgram? _shader;
     private GlShaderProgram? _debugShader;
     private GlShaderProgram? _wireframeShader;
+    private GlShaderProgram? _outlineShader;
+    private GlShaderProgram? _outlineCompositeShader;
     private GlShaderProgram? _cutoutTintShader;
     private GlShaderProgram? _skyShader;
     private GlShaderProgram? _skyCompositeShader;
@@ -227,6 +229,11 @@ public class GlRenderer : IDisposable
     /// <summary>RGB color used for the wireframe overlay pass. Bright cyan by
     /// default so edges read clearly against both skin and clothing.</summary>
     public Vector3 WireframeColor { get; set; } = new Vector3(0.2f, 1.0f, 0.9f);
+
+    /// <summary>RGB color used for the outline pass on meshes without their own
+    /// <see cref="GlMesh.OutlineColor"/>. Warm orange by default so a selection
+    /// rim reads clearly against both skin and landscape.</summary>
+    public Vector3 OutlineColor { get; set; } = new Vector3(1.0f, 0.6f, 0.1f);
 
     /// <summary>Color used for shapes flagged as
     /// <see cref="GlMesh.RenderAsWireframeFallback"/> (alpha shapes whose
@@ -904,6 +911,19 @@ public class GlRenderer : IDisposable
     {
         if (lines.Count == 0 || _lineScratch == null) return;
         var buf = _lineScratch;
+        // The debug shader's u_alpha defaults to 0 (invisible); every use must push the
+        // full uniform set — matrices included, a previous pass's may be stale. The debug
+        // VAO/VBO must be bound too: nothing before this in the frame leaves them bound.
+        var view = ctx.View;
+        var projection = ctx.Projection;
+        _debugShader!.Use();
+        _debugShader.SetMatrix4("u_view", ref view);
+        _debugShader.SetMatrix4("u_projection", ref projection);
+        _debugShader.SetFloat("u_shaded", 0f);
+        _debugShader.SetFloat("u_alpha", 1f);
+        BindVao(_debugVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
+
         if (!_wideLinesSupported)
         {
             var viewProj = ctx.View * ctx.Projection;
@@ -925,6 +945,8 @@ public class GlRenderer : IDisposable
             GL.BufferData(BufferTarget.ArrayBuffer, 12 * sizeof(float), buf, BufferUsageHint.DynamicDraw);
             GL.DrawArrays(PrimitiveType.Lines, 0, 2);
         }
+
+        BindVao(0);
     }
     private float[]? _lineScratch;
 
@@ -987,6 +1009,7 @@ public class GlRenderer : IDisposable
             GL.DrawArrays(PrimitiveType.Triangles, 0, 6);
         }
 
+        BindVao(0);
         if (cullWasEnabled) GL.Enable(EnableCap.CullFace);
     }
 
@@ -1353,6 +1376,8 @@ public class GlRenderer : IDisposable
         // Wireframe shader — reads position (location 0) from the standard mesh
         // VAO and draws a flat-colored edge overlay on top of the solid mesh.
         _wireframeShader = GlShaderProgram.Load(shaderDirectory, "wireframe.vert", "wireframe.frag");
+        _outlineShader = GlShaderProgram.Load(shaderDirectory, "outline.vert", "outline.frag");
+        _outlineCompositeShader = GlShaderProgram.Load(shaderDirectory, "fullscreen.vert", "outline_composite.frag");
 
         // Cut-out-aware overlay tint: reads position, normal, texcoord and vertex colour from the
         // standard mesh VAO and discards what the shape's alpha test / blend would cut out (see
@@ -1442,6 +1467,10 @@ public class GlRenderer : IDisposable
         GL.LineWidth(2.0f);
         _wideLinesSupported = GL.GetError() != ErrorCode.InvalidValue;
         GL.LineWidth(1.0f);
+        // DrawOverlayLines' scratch buffer: sized for the wide-line path (2 verts) or the
+        // quad fallback (6 verts per segment). Allocated here rather than only in
+        // BeginOverlayLinePass, which overlay implementors need not call.
+        _lineScratch = new float[_wideLinesSupported ? 12 : 36];
 
         // Vertex-colour VAO: position(3) + normal(3) + color(3) = 9 floats per vertex.
         // The normal is carried for layout parity with the debug VAO/emit path even
@@ -1635,6 +1664,20 @@ public class GlRenderer : IDisposable
     /// stays for everything else and as the fallback). Default true; effective only when
     /// the context supports every piece (checked at Initialize).</summary>
     public bool EnableMultiDrawIndirect { get; set; } = true;
+
+    /// <summary>Draws editor marker shapes (<see cref="GlMesh.IsEditorMarker"/> — the
+    /// Creation Kit's pick handles, which the game never draws). Default false: the
+    /// game-accurate view. The shapes stay registered and pickable either way; this toggle
+    /// only decides whether they render, so a host can reveal them (an editor's "show
+    /// markers" mode) without touching the meshes.</summary>
+    public bool ShowEditorMarkers { get; set; }
+
+    /// <summary>Draws the shapes of references the game would not enable at start
+    /// (<see cref="GlMesh.IsInitiallyDisabled"/> — the initially disabled flag, or an
+    /// enable-parent chain that resolves disabled). Default false: the game-accurate view.
+    /// While off the shapes are also unpickable and cast no shadows, like hidden markers;
+    /// an editor's "show disabled references" mode turns them on without a reload.</summary>
+    public bool ShowDisabledRefs { get; set; }
 
     // ---- MDI batching state ----
     private GlShaderProgram? _shaderMdi;
@@ -2206,18 +2249,34 @@ public class GlRenderer : IDisposable
         // of the solid surface. Uses glPolygonOffset to avoid z-fighting.
         DrawWireframeOverlay(ref model, ref view, ref projection);
 
+        // Outline pass: silhouette rims for meshes flagged ShowOutline (the
+        // selection highlight). Stencil-tested in a private depth+stencil
+        // framebuffer, depth-tested against the scene so rims hide behind geometry
+        // in front of them.
+        DrawOutlinePass(ref model, ref view, ref projection,
+            2f * MathF.Tan(MathHelper.DegreesToRadians(camera.FieldOfView) * 0.5f) / viewportHeight,
+            viewportWidth, viewportHeight);
+
         // Section-clip plane visualization. Drawn after the geometry it cuts but
         // before the marker/line gizmos, which are depth-test-off and so stay on
         // top of it.
         DrawClipPlaneVisual(camera, ref view, ref projection);
 
-        // Host overlays (markers, surface patches, line segments). Mostly depth-test-off so
-        // they stay visible through the model.
+        // Host overlays (markers, surface patches, line segments). Depth test off so they
+        // stay visible through the model (the quad fallback's NDC pinning assumes it);
+        // blended so the debug shader's u_alpha means something.
         if (Overlays.Count > 0)
         {
+            bool depthWasOn = GL.IsEnabled(EnableCap.DepthTest);
+            bool blendWasOn = GL.IsEnabled(EnableCap.Blend);
+            GL.Disable(EnableCap.DepthTest);
+            GL.Enable(EnableCap.Blend);
+            GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             var overlayContext = new OverlayContext(view, projection, viewportWidth, viewportHeight);
             foreach (var overlay in Overlays)
                 overlay.Draw(this, overlayContext);
+            if (depthWasOn) GL.Enable(EnableCap.DepthTest);
+            if (!blendWasOn) GL.Disable(EnableCap.Blend);
         }
 
         // Overlay: directional-light direction arrows. Drawn last with depth test off
@@ -2789,6 +2848,14 @@ public class GlRenderer : IDisposable
 
     private int _skyFbo = -1, _skyTex = -1;
     private (int W, int H) _skyFboSize;
+
+    // Outline pass target (created lazily by EnsureOutlineFbo): a color buffer for
+    // the painted rim plus a depth+stencil attachment. The host surface has no
+    // stencil buffer (Avalonia's composition surface reports 0 stencil bits), so the
+    // stencil-based silhouette test needs its own framebuffer; the depth attachment
+    // is unused (the rim is never occluded) but comes with the packed format.
+    private int _outlineFbo = -1, _outlineColorTex = -1, _outlineDepthStencilRbo = -1;
+    private (int W, int H) _outlineFboSize;
     // Textures loaded by path through SkySettings.LoadTexture; owned by that loader, never deleted here.
     private readonly Dictionary<string, int> _skyTextures = new(StringComparer.OrdinalIgnoreCase);
 
@@ -2829,6 +2896,52 @@ public class GlRenderer : IDisposable
         if (_skyTex != -1) { GL.DeleteTexture(_skyTex); _skyTex = -1; }
         if (_skyFbo != -1) { GL.DeleteFramebuffer(_skyFbo); _skyFbo = -1; }
         _skyFboSize = (0, 0);
+    }
+
+    /// <summary>
+    /// The outline pass's private target: an RGBA8 color buffer for the painted rim
+    /// and a DEPTH24_STENCIL8 renderbuffer. The stencil attachment is the point —
+    /// the host surface has none (Avalonia's composition surface reports 0 stencil
+    /// bits), and the silhouette test that keeps the hull's interior off the mesh
+    /// needs one. The color buffer is linear (no sRGB encode on write); the
+    /// composite re-enables the host's sRGB encode, so the rim's final color matches
+    /// a direct draw.
+    /// </summary>
+    private bool EnsureOutlineFbo(int width, int height)
+    {
+        if (_outlineFboSize == (width, height) && _outlineFbo != -1) return true;
+        DestroyOutlineFbo();
+        InvalidateTextureBindCache();
+        _outlineColorTex = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, _outlineColorTex);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8, width, height, 0,
+            PixelFormat.Rgba, PixelType.UnsignedByte, IntPtr.Zero);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
+        _outlineDepthStencilRbo = GL.GenRenderbuffer();
+        GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, _outlineDepthStencilRbo);
+        GL.RenderbufferStorage(RenderbufferTarget.Renderbuffer,
+            RenderbufferStorage.Depth24Stencil8, width, height);
+        _outlineFbo = GL.GenFramebuffer();
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _outlineFbo);
+        GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+            TextureTarget.Texture2D, _outlineColorTex, 0);
+        GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthStencilAttachment,
+            RenderbufferTarget.Renderbuffer, _outlineDepthStencilRbo);
+        bool ok = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) == FramebufferErrorCode.FramebufferComplete;
+        if (!ok) { DestroyOutlineFbo(); return false; }
+        _outlineFboSize = (width, height);
+        return true;
+    }
+
+    private void DestroyOutlineFbo()
+    {
+        if (_outlineColorTex != -1) { GL.DeleteTexture(_outlineColorTex); _outlineColorTex = -1; }
+        if (_outlineDepthStencilRbo != -1) { GL.DeleteRenderbuffer(_outlineDepthStencilRbo); _outlineDepthStencilRbo = -1; }
+        if (_outlineFbo != -1) { GL.DeleteFramebuffer(_outlineFbo); _outlineFbo = -1; }
+        _outlineFboSize = (0, 0);
     }
 
     // Composes the sky into the sky buffer and lays it over the cleared frame (depth untouched, so the
@@ -3595,6 +3708,211 @@ public class GlRenderer : IDisposable
     }
 
     /// <summary>
+    /// Outline pass for meshes flagged <see cref="GlMesh.ShowOutline"/> (the
+    /// selection highlight), stencil-based. The host surface has no stencil buffer
+    /// (Avalonia's composition surface reports 0 stencil bits), so the pass renders
+    /// into a private depth+stencil framebuffer (<see cref="EnsureOutlineFbo"/>) and
+    /// composites the result over the scene. Two steps: a mark pass draws each
+    /// outlined mesh's own (unscaled) geometry writing stencil = 1 over the mesh's
+    /// whole projected footprint — alpha-blended meshes (roads) never write depth in
+    /// the main pass, but the mark pass draws them regardless, so their footprint is
+    /// marked all the same; then the rim pass draws each mesh enlarged around its
+    /// bounding-sphere center (uniform scale, sized so the rim keeps a constant
+    /// screen width) with the default back-face culling — only the hull's
+    /// camera-facing triangles — and the stencil test set to "stencil == 0", so only
+    /// the rim where the enlarged silhouette extends past the real one paints. The
+    /// stencil test is what makes this work for every mesh: the hull's interior is
+    /// rejected wherever the mesh itself is, including through alpha-blended
+    /// surfaces, and single-sided meshes (roads, water) are outlined because the
+    /// hull draws the camera-facing side (their only surfaces) — from the hidden
+    /// side nothing draws, matching the mesh itself being culled there. The depth
+    /// test stays off for both steps, so the rim is never occluded: a selected
+    /// object's outline shows in front of everything else, including geometry in
+    /// front of it (the editor-selection convention). The composite lays the painted
+    /// rim over the scene with plain alpha blending; the outline buffer is linear,
+    /// so the host's sRGB encode applies on the final write exactly as if the rim
+    /// had been drawn there directly.
+    /// </summary>
+    private void DrawOutlinePass(ref Matrix4 model, ref Matrix4 view, ref Matrix4 projection,
+        float pixelScale, int width, int height)
+    {
+        if (_outlineShader == null || _outlineCompositeShader == null || _ssaoFullscreenVao == -1) return;
+
+        // Early exit if nothing wants an outline — typical case. Scans all meshes, not
+        // the frustum-culled list: editor-marker meshes (the pick handles) are excluded
+        // from ShouldRender and so from the culled list, yet a selected reference's
+        // outline is drawn on its marker. Off-screen hulls cost a clipped-out draw at
+        // most — the GPU clips them.
+        bool any = false;
+        for (int i = 0; i < _meshes.Count; i++)
+        {
+            if (IsOutlineCandidate(_meshes[i])) { any = true; break; }
+        }
+        if (!any) return;
+        if (width <= 0 || height <= 0) return;
+
+        GL.GetInteger(GetPName.DrawFramebufferBinding, out int hostFbo);
+        if (!EnsureOutlineFbo(width, height)) return;
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest);
+        bool cullWas = GL.IsEnabled(EnableCap.CullFace);
+        bool blendWas = GL.IsEnabled(EnableCap.Blend);
+        bool srgbWas = GL.IsEnabled(EnableCap.FramebufferSrgb);
+
+        // Render the rim into the private target. Depth stays off for the whole
+        // pass: the rim is never occluded, so a selected object's outline shows in
+        // front of everything else.
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _outlineFbo);
+        GL.Viewport(0, 0, width, height);
+        GL.ClearColor(0f, 0f, 0f, 0f);
+        GL.ClearStencil(0);
+        GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.StencilBufferBit);
+
+        _outlineShader.Use();
+        _outlineShader.SetMatrix4("u_model", ref model);
+        _outlineShader.SetMatrix4("u_view", ref view);
+        _outlineShader.SetMatrix4("u_projection", ref projection);
+        BeginClipPass(_outlineShader);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Disable(EnableCap.Blend);
+        GL.Disable(EnableCap.FramebufferSrgb);
+        GL.Enable(EnableCap.CullFace);
+        GL.CullFace(CullFaceMode.Back);
+        GL.Enable(EnableCap.StencilTest);
+
+        // Mark pass: stencil = 1 over the mesh's whole projected footprint. With the
+        // depth test off this marks the footprint even where other geometry covers
+        // the mesh — which is what keeps the rim visible in front of everything.
+        GL.ColorMask(false, false, false, false);
+        GL.DepthMask(false);
+        GL.StencilFunc(StencilFunction.Always, 1, 0xff);
+        GL.StencilOp(StencilOp.Keep, StencilOp.Keep, StencilOp.Replace);
+        _outlineShader.SetFloat("u_scale", 1f);
+        foreach (var mesh in _meshes)
+        {
+            if (!IsOutlineCandidate(mesh)) continue;
+            ApplyMeshModel(_outlineShader!, mesh, model);
+            BindMeshVao(mesh);
+            GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
+        }
+
+        // Rim pass: the mesh enlarged around its center, camera-facing hull
+        // triangles only, painting only where the stencil is still 0 — outside the
+        // mesh's own footprint. The stencil test rejects the hull's interior for
+        // every mesh, including alpha-blended ones whose surface never wrote depth.
+        // Depth stays off, so the rim paints over anything in front of the mesh.
+        GL.ColorMask(true, true, true, true);
+        GL.StencilFunc(StencilFunction.Equal, 0, 0xff);
+        GL.StencilOp(StencilOp.Keep, StencilOp.Keep, StencilOp.Keep);
+        GL.LineWidth(1.0f);
+
+        // Per-mesh color, center and scale, updated only on change (same pattern as
+        // the wireframe overlay's color tracking).
+        float curR = OutlineColor.X, curG = OutlineColor.Y, curB = OutlineColor.Z;
+        float curScale = 1f;
+        var curCenter = Vector3.Zero;
+        _outlineShader.SetVector3("u_color", curR, curG, curB);
+
+        foreach (var mesh in _meshes)
+        {
+            if (!IsOutlineCandidate(mesh)) continue;
+
+            float wantR, wantG, wantB;
+            if (mesh.OutlineColor is { } oc) { wantR = oc.X; wantG = oc.Y; wantB = oc.Z; }
+            else { wantR = OutlineColor.X; wantG = OutlineColor.Y; wantB = OutlineColor.Z; }
+
+            // Rim width in world units at the mesh's distance, converted to a scale
+            // factor around the bounding sphere: offset / radius. Meshes without CPU
+            // geometry have no bounds — a fixed 2% growth keeps them outlined.
+            var (localCenter, localRadius) = mesh.LocalBoundingSphere;
+            float scale;
+            if (localRadius > 0f)
+            {
+                var worldCenter = mesh.ModelTransform is { } m
+                    ? Vector3.TransformPosition(new Vector3(localCenter.X, localCenter.Y, localCenter.Z), m)
+                    : new Vector3(localCenter.X, localCenter.Y, localCenter.Z);
+                var worldRadius = localRadius * MeshModelScale(mesh);
+                var distance = (worldCenter - _billboardEye).Length;
+                var offset = mesh.OutlineThickness * pixelScale * distance;
+                scale = 1f + offset / MathF.Max(worldRadius, 1e-3f);
+            }
+            else
+            {
+                scale = 1.02f;
+            }
+
+            if (wantR != curR || wantG != curG || wantB != curB)
+            {
+                _outlineShader.SetVector3("u_color", wantR, wantG, wantB);
+                curR = wantR; curG = wantG; curB = wantB;
+            }
+            if (scale != curScale)
+            {
+                _outlineShader.SetFloat("u_scale", scale);
+                curScale = scale;
+            }
+            var center = new Vector3(localCenter.X, localCenter.Y, localCenter.Z);
+            if (center != curCenter)
+            {
+                _outlineShader.SetVector3("u_center", center.X, center.Y, center.Z);
+                curCenter = center;
+            }
+
+            ApplyMeshModel(_outlineShader!, mesh, model);
+            BindMeshVao(mesh);
+            GL.DrawElements(PrimitiveType.Triangles, mesh.IndexCount,
+                DrawElementsType.UnsignedInt, IndexPointer(mesh));
+        }
+
+        EndClipPass();
+        GL.Disable(EnableCap.StencilTest);
+
+        // Composite the painted rim over the scene with plain alpha blending. The
+        // outline buffer is linear, so the host's sRGB encode (restored here)
+        // applies on the final write, matching a direct draw.
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, hostFbo);
+        GL.Viewport(0, 0, width, height);
+        if (srgbWas) GL.Enable(EnableCap.FramebufferSrgb);
+        GL.Disable(EnableCap.DepthTest);
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        BindVao(_ssaoFullscreenVao);
+        _outlineCompositeShader.Use();
+        BindTexture2D(0, _outlineColorTex);
+        _outlineCompositeShader.SetInt("u_outline", 0);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        BindTexture2D(0, 0);
+
+        // Restore the state the passes after this one expect (depth on, blend off,
+        // depth writes on).
+        BindVao(0);
+        if (depthWas) GL.Enable(EnableCap.DepthTest); else GL.Disable(EnableCap.DepthTest);
+        if (!blendWas) GL.Disable(EnableCap.Blend);
+        if (cullWas) GL.Enable(EnableCap.CullFace); else GL.Disable(EnableCap.CullFace);
+        GL.DepthMask(true);
+    }
+
+    /// <summary>Whether the outline pass should consider this mesh: flagged for an
+    /// outline, not instanced grass, and either a normally rendered mesh, an editor
+    /// marker (never drawn itself, but a selected reference's outline is drawn on its
+    /// marker — the pick handle), or a disabled reference while the disabled toggle
+    /// shows it (hidden ones outline nothing).</summary>
+    private bool IsOutlineCandidate(GlMesh mesh) =>
+        !mesh.IsGrass && mesh.ShowOutline
+        && (mesh.ShouldRender || mesh.IsEditorMarker || (mesh.IsInitiallyDisabled && ShowDisabledRefs));
+
+    /// <summary>The mesh's model transform's uniform-ish scale (largest basis vector
+    /// length), for converting model-local radii to world space.</summary>
+    private static float MeshModelScale(GlMesh mesh)
+    {
+        if (mesh.ModelTransform is not { } m) return 1f;
+        return MathF.Max(
+            MathF.Max(new Vector3(m.M11, m.M12, m.M13).Length,
+                      new Vector3(m.M21, m.M22, m.M23).Length),
+            new Vector3(m.M31, m.M32, m.M33).Length);
+    }
+
+    /// <summary>
     /// Recomputes view-space light directions only when the view matrix or any
     /// light's world-space direction/type has changed since the last frame.
     /// OpenTK uses row-vector convention (v * M), matching how GLSL interprets
@@ -3975,6 +4293,11 @@ public class GlRenderer : IDisposable
         bool cull = EnableFrustumCulling;
         foreach (var mesh in _meshes)
         {
+            // Editor markers render only while the toggle is on; hidden or not, they stay
+            // registered and pickable (the picker reads the meshes, not these lists).
+            // Initially disabled references render only while their toggle is on too.
+            if (mesh.IsEditorMarker && !ShowEditorMarkers) continue;
+            if (mesh.IsInitiallyDisabled && !ShowDisabledRefs) continue;
             if (!mesh.ShouldRender) continue;
             if (cull && !IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
             _visibleMain.Add(mesh);
@@ -4006,6 +4329,11 @@ public class GlRenderer : IDisposable
         if (mesh.IsEye) return false;
         // Effect shapes (flames, smoke, light shafts) cast no shadow in the engine.
         if (mesh.IsEffectShader) return false;
+        // Editor markers (the pick handles and the placed-marker gizmos) are editor
+        // geometry — never shadow casters, shown or not.
+        if (mesh.IsEditorMarker) return false;
+        // A hidden disabled reference casts no shadow; shown, it casts like any mesh.
+        if (mesh.IsInitiallyDisabled && !ShowDisabledRefs) return false;
         // Grass receives sun shadows but casts none in the engine.
         if (mesh.IsGrass) return false;
         // Strategy A: optionally drop hair as a caster so bangs don't
@@ -4749,6 +5077,7 @@ public class GlRenderer : IDisposable
             _debugShader?.Dispose();
             _vertexColorShader?.Dispose();
             _wireframeShader?.Dispose();
+            _outlineShader?.Dispose();
             _cutoutTintShader?.Dispose();
             _skyShader?.Dispose();
             _skyCompositeShader?.Dispose();
@@ -4794,6 +5123,12 @@ public class GlRenderer : IDisposable
             // Viewport-sized sky buffer (created lazily by EnsureSkyFbo).
             if (_skyTex != -1) GL.DeleteTexture(_skyTex);
             if (_skyFbo != -1) GL.DeleteFramebuffer(_skyFbo);
+
+            // Viewport-sized outline target (created lazily by EnsureOutlineFbo).
+            _outlineCompositeShader?.Dispose();
+            if (_outlineColorTex != -1) GL.DeleteTexture(_outlineColorTex);
+            if (_outlineDepthStencilRbo != -1) GL.DeleteRenderbuffer(_outlineDepthStencilRbo);
+            if (_outlineFbo != -1) GL.DeleteFramebuffer(_outlineFbo);
             // Cloud card buffers (created lazily by EnsureSkyCards).
             _skyCardShader?.Dispose();
             if (_skyCardVao != -1) GL.DeleteVertexArray(_skyCardVao);
@@ -4820,6 +5155,8 @@ public class GlRenderer : IDisposable
         _debugShader = null;
         _vertexColorShader = null;
         _wireframeShader = null;
+        _outlineShader = null;
+        _outlineCompositeShader = null;
         _cutoutTintShader = null;
         _skyShader = null;
         _skyCompositeShader = null;
@@ -4828,6 +5165,10 @@ public class GlRenderer : IDisposable
         _skyFbo = -1;
         _skyTex = -1;
         _skyFboSize = (0, 0);
+        _outlineFbo = -1;
+        _outlineColorTex = -1;
+        _outlineDepthStencilRbo = -1;
+        _outlineFboSize = (0, 0);
         _skyTextures.Clear();
         _skyCardVao = -1;
         _skyCardVbo = -1;
