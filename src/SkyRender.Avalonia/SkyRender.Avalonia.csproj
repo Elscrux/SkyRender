@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Avalonia view host: the OpenGlControlBase-derived control base every Avalonia host of
+       SkyRender needs (the composition hit-test fix, the OpenTK bindings load, the desktop-GL
+       version check, the present sync and the frame pacing) plus the minimal RGBA PNG writer the
+       screenshot tooling shares. Kept apart from the core (plain net8.0, no UI) and from the WPF
+       host (native child window / shared texture), so an Avalonia viewer takes only this. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>SkyRender.Avalonia</RootNamespace>
+    <AssemblyName>SkyRender.Avalonia</AssemblyName>
+    <PackageId>SkyRender.Avalonia</PackageId>
+    <Product>SkyRender.Avalonia</Product>
+    <Description>Avalonia view host for SkyRender: an OpenGlControlBase-derived control base with the composition hit-test fix, GL bindings and version checks, present sync and frame pacing, plus a minimal RGBA PNG writer.</Description>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SkyRender.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Same OpenTK the core resolves, so a host sees one OpenTK. -->
+    <PackageReference Include="OpenTK" Version="4.8.2" />
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SkyRender\SkyRender.csproj" />
+  </ItemGroup>
+
+</Project>

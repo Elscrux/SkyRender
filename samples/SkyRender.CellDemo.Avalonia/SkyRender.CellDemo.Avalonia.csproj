@@ -19,6 +19,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SkyRender\SkyRender.csproj" />
+    <ProjectReference Include="..\..\src\SkyRender.Avalonia\SkyRender.Avalonia.csproj" />
+    <ProjectReference Include="..\..\src\SkyRender.Viewport\SkyRender.Viewport.csproj" />
     <ProjectReference Include="..\SkyRender.CellCore\SkyRender.CellCore.csproj" />
   </ItemGroup>
 </Project>

@@ -2,11 +2,11 @@ using System;
 using System.IO;
 using System.IO.Compression;
 
-namespace SkyRender.CellDemo.Avalonia;
+namespace SkyRender.Avalonia;
 
 /// <summary>A minimal PNG writer for RGBA8 pixel data (what GL.ReadPixels hands back), so the
-/// --shot tooling needs no image library. Rows come in GL order (bottom-up) and are flipped.</summary>
-internal static class PngWriter
+/// screenshot tooling needs no image library. Rows come in GL order (bottom-up) and are flipped.</summary>
+public static class PngWriter
 {
     public static void SaveRgba(string path, byte[] rgba, int width, int height, bool flipY = true)
     {
@@ -25,7 +25,8 @@ internal static class PngWriter
         }
         using (var chunk = new MemoryStream())
         {
-            chunk.WriteByte(0x78); chunk.WriteByte(0x01);   // zlib header
+            // ZLibStream writes the RFC 1950 header itself — adding one manually would
+            // produce a double header and a stream no decoder accepts.
             using (var deflate = new ZLibStream(chunk, CompressionLevel.Fastest, leaveOpen: true))
                 deflate.Write(raw);
             WriteChunk(file, 0x49444154, chunk.ToArray());  // IDAT
