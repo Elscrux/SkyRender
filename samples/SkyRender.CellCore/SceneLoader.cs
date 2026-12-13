@@ -79,6 +79,7 @@ internal sealed class SceneLoader
         // Models: resolve (which extracts from an archive) on this thread, one at a time, then parse
         // in parallel. NifMeshBuilder's parse is thread-safe and cached by AssetCache.
         var paths = data.Models.Select(m => m.ModelPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (data.Teleports.Count > 0) paths.Add(SceneData.TeleportMarkerModel);
         var resolved = new List<(string Path, string Disk)>();
         for (int i = 0; i < paths.Count; i++)
         {

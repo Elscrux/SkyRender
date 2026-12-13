@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SkyRender\SkyRender.csproj" />
+    <ProjectReference Include="..\..\src\SkyRender.Viewport\SkyRender.Viewport.csproj" />
     <!-- The load order, the plugins' records and the BSA archives. Mutagen 0.54 needs net9+. -->
     <PackageReference Include="Mutagen.Bethesda" Version="0.54.2" />
     <PackageReference Include="Mutagen.Bethesda.Skyrim" Version="0.54.2" />

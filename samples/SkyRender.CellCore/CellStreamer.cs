@@ -1,9 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using OpenTK.Mathematics;
+using SkyRender.Viewport.Scene;
 using SkyRender.World;
 using TK = OpenTK.Mathematics.Vector3;
 
@@ -37,6 +32,7 @@ internal sealed class CellStreamer : IDisposable
     private readonly WorldEntry _world;
     private readonly int _radius;
     private readonly GlTextureManager _textures;
+    private readonly SceneGraph? _sceneGraph;
 
     private readonly Dictionary<(int X, int Y), GlScene> _scenes = new();
     private readonly Dictionary<(int X, int Y), PreparedScene> _prepared = new();
@@ -52,7 +48,7 @@ internal sealed class CellStreamer : IDisposable
     private bool _disposed;
 
     public CellStreamer(GlRenderer renderer, GameData game, AssetCache assets, GameAssetResolver resolver,
-        IRenderLogger log, SceneLoader loader, WorldEntry world, int radius)
+        IRenderLogger log, SceneLoader loader, WorldEntry world, int radius, SceneGraph? sceneGraph = null)
     {
         _renderer = renderer;
         _game = game;
@@ -62,6 +58,7 @@ internal sealed class CellStreamer : IDisposable
         _loader = loader;
         _world = world;
         _radius = Math.Max(0, radius);
+        _sceneGraph = sceneGraph;
         _textures = new GlTextureManager(assets, log);
         _textures.Initialize();
     }
@@ -96,6 +93,12 @@ internal sealed class CellStreamer : IDisposable
 
     /// <summary>Starts following the camera after the initial cell has framed it.</summary>
     public void FollowCamera() => _followCamera = true;
+
+    /// <summary>A cell's node-id range: 16 bits each for the grid coordinates, 20 bits below
+    /// for the cell's nodes (models, terrain, water, grass, LOD), so streamed cells never
+    /// collide in the scene graph.</summary>
+    private static ulong IdBase((int X, int Y) key) =>
+        ((ulong)(uint)(key.X + 32768) << 40) | ((ulong)(uint)(key.Y + 32768) << 20);
 
     /// <summary>Per frame, GL thread: install prepared cells within the budget, unload cells that
     /// left the radius, follow the camera's cell (queue + environment), aggregate the lights.</summary>
@@ -150,7 +153,8 @@ internal sealed class CellStreamer : IDisposable
                 }
             }
             if (ready is null) break;
-            lock (_lock) _scenes[key] = new GlScene(_renderer, _assets, _resolver, _log, ready, _textures, applyEnvironment: false);
+            lock (_lock) _scenes[key] = new GlScene(_renderer, _assets, _resolver, _log, ready, _textures, applyEnvironment: false,
+                graph: _sceneGraph, idBase: IdBase(key));
             _log.LogMessage($"Streamed in {key.X}, {key.Y}");
         }
 

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Numerics;
+using Mutagen.Bethesda.Plugins;
 using SkyRender.World;
 
 namespace SkyRender.CellDemo;
@@ -11,12 +12,53 @@ namespace SkyRender.CellDemo;
 /// its model, drawn inside the model's own shader (SkyRender's projected material).</summary>
 internal sealed record ProjectedCover(float FalloffScale, float FalloffBias, float NoiseUvScale, Vector3 Color);
 
-/// <summary>One placed reference that draws a model.</summary>
+/// <summary>One placed reference that draws a model. <see cref="IsMarker"/> marks a
+/// marker-flagged reference whose base carries a model (the CK's marker visuals): its node is
+/// a <see cref="SkyRender.Viewport.Scene.NodeKind.Marker"/> and its meshes carry
+/// <see cref="GlMesh.IsEditorMarker"/> — hidden and unpickable unless the renderer's
+/// ShowEditorMarkers toggle is on. <see cref="InitiallyDisabled"/> marks a reference the game
+/// would not enable at start (the flag, or an enable-parent chain that resolves disabled): its
+/// meshes carry <see cref="GlMesh.IsInitiallyDisabled"/> — hidden and unpickable unless the
+/// renderer's ShowDisabledRefs toggle is on.</summary>
 internal sealed record PlacedModel(string ModelPath, Vector3 Position, Vector3 Rotation, float Scale,
-    string BaseLabel, ProjectedCover? Cover);
+    string BaseLabel, ProjectedCover? Cover, bool IsMarker = false, bool InitiallyDisabled = false);
+
+/// <summary>One placed reference flagged as an editor marker whose base has no model
+/// (COCMarkerHeading and friends): a transform and a marker type. The Creation Kit draws
+/// these as coloured gizmos, the game draws nothing; SkyRender draws a small emissive box
+/// while the renderer's ShowEditorMarkers toggle is on, and the viewport can pick them only
+/// then. <see cref="InitiallyDisabled"/>: see <see cref="PlacedModel"/>.</summary>
+internal sealed record PlacedMarker(string Label, Vector3 Position, Vector3 Rotation, bool InitiallyDisabled = false);
+
+/// <summary>One placed reference's trigger box (its XPRM primitive): a wireframe box in the
+/// primitive's CK colour, sized by its half extents, drawn while the marker toggle is on.
+/// <see cref="InitiallyDisabled"/>: see <see cref="PlacedModel"/>.</summary>
+internal sealed record PlacedTrigger(Vector3 Position, Vector3 Rotation, Vector3 HalfExtents, Vector3 Color, string Label, bool InitiallyDisabled = false);
+
+/// <summary>One incoming teleport, read from the game's teleport index: a load door in another
+/// cell whose destination lands in the drawn cell. <see cref="Position"/>/<see cref="Rotation"/>
+/// are the arrival point (the XTEL data of the source door); the marker draws there while the
+/// marker toggle is on, and carries the link back to the source door so a click can navigate
+/// to the cell it leads from.</summary>
+internal sealed record PlacedTeleport(Vector3 Position, Vector3 Rotation, string Label,
+    string DoorKey, string DoorLabel, string CellKey, string CellDisplay, Vector3 DoorPosition);
+
+/// <summary>One load door's teleport destination, as the teleport index stores it (Mutagen-side
+/// data: the cell walk reads it before anything crosses to the GL thread; positions in Skyrim
+/// units, Z up).</summary>
+internal sealed record TeleportEntry(FormKey SourceDoor, FormKey SourceCell, FormKey DestDoor,
+    Vector3 Arrival, Vector3 ArrivalRotation, Vector3 SourceDoorPosition);
 
 /// <summary>One placed light (LIGH reference) as a point light: colour already times its fade.</summary>
 internal sealed record PlacedLight(Vector3 Position, Vector3 Color, float Radius, bool CastsShadow, string Label);
+
+/// <summary>One placed decal: a reference whose base is a texture set (TXST). The game projects
+/// the set's diffuse onto the surface under the reference; SkyRender draws a ground quad at the
+/// reference's position, sized by the decal data's max width/height (the game randomizes
+/// between min and max; the editor draws max) and tinted by the decal data's color. <see
+/// cref="InitiallyDisabled"/>: see <see cref="PlacedModel"/>.</summary>
+internal sealed record PlacedDecal(Vector3 Position, Vector3 Rotation, string DiffusePath,
+    float Width, float Height, Vector3 Color, string Label, bool InitiallyDisabled = false);
 
 /// <summary>Where the camera starts: a point to look at and the orbit around it (degrees, units).</summary>
 internal sealed record CameraStart(Vector3 Target, float Azimuth, float Elevation, float Distance, float FieldOfView);
@@ -29,6 +71,10 @@ internal sealed class SceneData
     public string WinningPlugin { get; init; } = "";
 
     public List<PlacedModel> Models { get; } = new();
+    public List<PlacedMarker> Markers { get; } = new();
+    public List<PlacedTrigger> Triggers { get; } = new();
+    public List<PlacedTeleport> Teleports { get; } = new();
+    public List<PlacedDecal> Decals { get; } = new();
     public List<PlacedLight> Lights { get; } = new();
     public List<TerrainCell> Terrain { get; } = new();
     public List<WaterSurface> Water { get; } = new();
@@ -55,6 +101,9 @@ internal sealed class SceneData
 
     /// <summary>What was left out and why, for the log (disabled references, editor markers, ...).</summary>
     public Dictionary<string, int> Skipped { get; } = new();
+
+    /// <summary>The model the incoming-teleport markers draw (the CK's teleport marker board).</summary>
+    public const string TeleportMarkerModel = @"meshes\markerteleport.nif";
 
     public void Skip(string why)
     {

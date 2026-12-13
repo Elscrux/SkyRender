@@ -17,7 +17,9 @@ namespace SkyRender.CellDemo;
 /// objects (REFR) filed in it; a later copy of a reference replaces an earlier one and a deleted copy
 /// removes it. For an exterior, the worldspace's persistent references (filed in its persistent cell)
 /// join by position. NPCs and creatures (ACHR) are not read. References that start disabled, or
-/// whose enable parent hides them, are left out, as are editor markers.</item>
+/// whose enable parent hides them, are read and marked <c>InitiallyDisabled</c> (the viewport's
+/// ShowDisabledRefs toggle reveals them; the game-accurate default view hides them), as are editor
+/// markers.</item>
 /// <item><b>Base objects</b> come from the link cache (the winning record): their model, a light's
 /// colour and radius, a static's projected material.</item>
 /// <item><b>Terrain, water and grass</b> (exteriors): the winning LAND of each drawn cell with its
@@ -65,9 +67,12 @@ internal sealed class CellWalk
         _log = log;
     }
 
-    /// <summary>One placed reference's values as its winning copy states them.</summary>
+    /// <summary>One placed reference's values as its winning copy states them. The trigger
+    /// fields carry the reference's primitive (XPRM) when it has one: the trigger box's half
+    /// extents and the CK display colour.</summary>
     private sealed record RefCopy(FormKey Key, FormKey Base, Vector3 Position, Vector3 Rotation, float Scale,
-        bool InitiallyDisabled, FormKey? EnableParent, bool OppositeOfParent, float FadeOffset, float RadiusOffset);
+        bool InitiallyDisabled, FormKey? EnableParent, bool OppositeOfParent, float FadeOffset, float RadiusOffset,
+        Vector3? TriggerHalfExtents = null, Vector3? TriggerColor = null);
 
     /// <param name="alsoCells">Exteriors: further grid squares of the worldspace to draw with the
     /// target (a map tile's rectangle), beside the ring.</param>
@@ -122,21 +127,109 @@ internal sealed class CellWalk
         foreach (var r in refs.Values)
         {
             ct.ThrowIfCancellationRequested();
-            if (!IsEnabled(r, refs, 0)) { scene.Skip("disabled at start"); continue; }
+            // Disabled at start (the flag, or an enable-parent chain that resolves disabled):
+            // loaded and marked, so the viewport's ShowDisabledRefs toggle can reveal them;
+            // the game-accurate default view keeps them hidden.
+            bool disabled = !IsEnabled(r, refs, 0);
+            // Incoming teleports: load doors elsewhere whose destination is this reference.
+            // The marker draws at the arrival point while the marker toggle is on and carries
+            // the link back to the source door, so a click can navigate to its cell.
+            foreach (var t in _game.TeleportsTo(r.Key))
+            {
+                var sourceCell = _game.Cell(t.SourceCell);
+                scene.Teleports.Add(new PlacedTeleport(t.Arrival, t.ArrivalRotation,
+                    "Teleport: " + (sourceCell?.Display ?? t.SourceCell.ToString()),
+                    t.SourceDoor.ToString(),
+                    _game.Resolve<IPlaceableObjectGetter>(t.SourceDoor)?.EditorID ?? t.SourceDoor.ToString(),
+                    t.SourceCell.ToString(),
+                    sourceCell?.Display ?? t.SourceCell.ToString(),
+                    t.SourceDoorPosition));
+            }
             var baseRec = _game.Resolve<IPlaceableObjectGetter>(r.Base);
             if (baseRec is null) { scene.Skip("base object not found (or not a placeable object)"); continue; }
-            if ((baseRec.MajorRecordFlagsRaw & IsMarkerFlag) != 0)
+            if (baseRec is IAlchemicalApparatusGetter) { scene.Skip("alchemical apparatus is not supported by the game"); continue; }
+            var label = baseRec.EditorID ?? baseRec.FormKey.ToString();
+            // A reference with a primitive (XPRM) draws its trigger box: a box in
+            // the primitive's CK colour, sized by its half extents.
+            if (r.TriggerHalfExtents is { } halfExtents)
+            {
+                scene.Triggers.Add(new PlacedTrigger(r.Position, r.Rotation, halfExtents,
+                    r.TriggerColor ?? Vector3.One, label, disabled));
+            }
+            // If not a trigger but a marker, draw the marker's model
+            else if ((baseRec.MajorRecordFlagsRaw & IsMarkerFlag) != 0)
             {
                 // The marker "coc" puts the player at: the best place to start an interior's view.
                 if (string.Equals(baseRec.EditorID, "COCMarkerHeading", StringComparison.OrdinalIgnoreCase)) entry ??= (r.Position, r.Rotation.Z);
-                scene.Skip("editor marker");
+                // Markers load their model like any reference when the base carries one (the
+                // CK's marker visuals live in the NIF); idle markers fall back to their
+                // marker NIF; model-less markers get the synthetic gizmo box. Either way the
+                // node is a NodeKind.Marker and its meshes are IsEditorMarker: hidden and
+                // unpickable unless the marker toggle is on.
+                if (baseRec is IModeledGetter markerModeled && markerModeled.Model?.File.GivenPath is { Length: > 0 } markerModel)
+                {
+                    scene.Models.Add(new PlacedModel(MeshPath(markerModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                }
+                else if (MarkerFallbackModel(baseRec) is { } markerFallback)
+                {
+                    scene.Models.Add(new PlacedModel(MeshPath(markerFallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                } else
+                {
+                    scene.Markers.Add(new PlacedMarker(label, r.Position, r.Rotation, disabled));
+                }
                 continue;
             }
             if (baseRec is IDoorGetter && doorEntry is null && _teleports.Contains(r.Key)) doorEntry = (r.Position, r.Rotation.Z);
             if (baseRec is ILightGetter light) lights.Add((r, light));
             if (baseRec is not IModeledGetter modeled || modeled.Model?.File.GivenPath is not { Length: > 0 } model)
             {
-                if (baseRec is not ILightGetter) scene.Skip("no model");
+                // No model: the CK still shows these. A bounds placement (its XPRM primitive)
+                // draws as its trigger box alone — no fallback visual at all. A placed or
+                // leveled NPC draws the creature marker when its appearance comes from the
+                // template chain, and nothing when it defines its appearance directly (the
+                // character pipeline owns those). Lights get their marker NIF by type,
+                // sounds and decals theirs, and anything else the error marker. All hidden
+                // and unpickable unless the marker toggle is on.
+                if (r.TriggerHalfExtents is not null) continue;
+                if (baseRec is ILeveledNpcGetter or INpcGetter)
+                {
+                    // The creature marker when the appearance comes from the template chain;
+                    // nothing at all when the NPC defines its appearance directly (the
+                    // character pipeline owns those, not a marker or an error box).
+                    if (NpcVisual(baseRec) is { } npcVisual)
+                        scene.Models.Add(new PlacedModel(npcVisual.Model, r.Position, r.Rotation, r.Scale,
+                            label, null, IsMarker: npcVisual.IsMarker, InitiallyDisabled: disabled));
+                    continue;
+                }
+                // A placed texture set (a decal): the game projects the set's diffuse onto the
+                // surface under the reference. The decal quad is the real visual, not a marker
+                // — drawn and pickable like any model, sized by the decal data's max extents
+                // and tinted by the decal data's color.
+                if (baseRec is ITextureSetGetter decalSet)
+                {
+                    var d = decalSet.Decal;
+                    var dc = d?.Color ?? default;
+                    scene.Decals.Add(new PlacedDecal(r.Position, r.Rotation,
+                        decalSet.Diffuse?.GivenPath ?? "",
+                        d?.MaxWidth ?? 64f, d?.MaxHeight ?? 64f,
+                        new Vector3(dc.R / 255f, dc.G / 255f, dc.B / 255f), label, disabled));
+                    continue;
+                }
+
+                // A placed armor: the game draws the armor's world model (male or female) at the reference.
+                if (baseRec is IArmorGetter armor)
+                {
+                    if (armor.WorldModel?.Male?.Model?.File.GivenPath is { Length: > 0 } maleModel) {
+                        scene.Models.Add(new PlacedModel(MeshPath(maleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                        continue;
+                    } else if (armor.WorldModel?.Female?.Model?.File.GivenPath is { Length: > 0 } femaleModel) {
+                        scene.Models.Add(new PlacedModel(MeshPath(femaleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                        continue;
+                    }
+                }
+
+                var fallback = MarkerFallbackModel(baseRec) ?? @"meshes\marker_error.nif";
+                scene.Models.Add(new PlacedModel(MeshPath(fallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
                 continue;
             }
             ProjectedCover? cover = null;
@@ -146,7 +239,7 @@ internal sealed class CellWalk
                     coverCache[stat.Material.FormKey] = cover = Cover(stat.Material.FormKey);
             }
             scene.Models.Add(new PlacedModel(MeshPath(model), r.Position, r.Rotation, r.Scale,
-                baseRec.EditorID ?? baseRec.FormKey.ToString(), cover));
+                baseRec.EditorID ?? baseRec.FormKey.ToString(), cover, InitiallyDisabled: disabled));
         }
 
         if (target.IsInterior)
@@ -191,6 +284,7 @@ internal sealed class CellWalk
     {
         var p = po.Placement!;
         var parent = po.EnableParent;
+        var prim = po.Primitive;
         return new RefCopy(po.FormKey, baseKey,
             new Vector3(p.Position.X, p.Position.Y, p.Position.Z),
             new Vector3(p.Rotation.X, p.Rotation.Y, p.Rotation.Z),
@@ -198,7 +292,10 @@ internal sealed class CellWalk
             (po.MajorRecordFlagsRaw & InitiallyDisabledFlag) != 0,
             parent is not null && !parent.Reference.IsNull ? parent.Reference.FormKey : null,
             parent is not null && parent.Flags.HasFlag(EnableParent.Flag.SetEnableStateToOppositeOfParent),
-            po.LightData?.FadeOffset ?? 0f, po.Radius ?? 0f);
+            po.LightData?.FadeOffset ?? 0f, po.Radius ?? 0f,
+            // XPRM bounds are the primitive's full extents, not half extents.
+            prim is null ? null : new Vector3(prim.Bounds.X, prim.Bounds.Y, prim.Bounds.Z) / 2f,
+            prim is null ? null : Rgb(prim.Color));
     }
 
     /// <summary>The worldspace's persistent references (filed in its persistent cell, in any copy),
@@ -735,6 +832,69 @@ internal sealed class CellWalk
 
     private static (int X, int Y) GridOf(Vector3 p)
         => ((int)MathF.Floor(p.X / TerrainCell.CellSize), (int)MathF.Floor(p.Y / TerrainCell.CellSize));
+
+    // ---- editor marker fallbacks -----------------------------------------------------------------
+
+    /// <summary>The Creation Kit's marker NIF for a reference the game draws nothing for:
+    /// idle markers, lights (by light type), sound markers, decals (a placed texture set),
+    /// and the error marker for anything else without a model. Null only for marker-flagged
+    /// references with no better visual than the synthetic gizmo box. Placed and leveled
+    /// NPCs are decided by <see cref="NpcVisual"/> instead (their appearance may be their
+    /// own), and bounds placements draw as their trigger box alone.</summary>
+    private static string? MarkerFallbackModel(IPlaceableObjectGetter baseRec)
+    {
+        if (baseRec is IIdleMarkerGetter) return @"meshes\marker_idle.nif";
+        if (baseRec is ILightGetter light) return LightMarkerModel(light);
+        if (baseRec is ISoundMarkerGetter) return @"meshes\marker_sound.nif";
+        if (baseRec is ITextureSetGetter) return @"meshes\marker_decal.nif";
+        return null;
+    }
+
+    /// <summary>What a placed or leveled NPC draws: the creature marker when the NPC's
+    /// appearance comes from its template chain (its template flags ask for Traits or
+    /// Model/Animation), and null when the NPC defines its appearance directly — that is
+    /// the character pipeline's job, not a marker's (and not an error: nothing stands in).
+    /// A leveled list resolves through its entries' references — an NPC, or a nested list,
+    /// first hit wins; nothing resolvable draws the creature marker.</summary>
+    private (string Model, bool IsMarker)? NpcVisual(IPlaceableObjectGetter baseRec)
+    {
+        var npc = baseRec switch
+        {
+            INpcGetter direct => direct,
+            ILeveledNpcGetter leveled => ResolveLeveledNpc(leveled, 0),
+            _ => null,
+        };
+        if (npc is null) return (@"meshes\marker_creature.nif", true);
+        var flags = npc.Configuration?.TemplateFlags ?? default;
+        bool fromTemplate = flags.HasFlag(NpcConfiguration.TemplateFlag.Traits)
+            || flags.HasFlag(NpcConfiguration.TemplateFlag.ModelAnimation);
+        return fromTemplate ? (@"meshes\marker_creature.nif", true) : null;
+    }
+
+    /// <summary>The first NPC a leveled list's entries resolve to (through nested lists,
+    /// bounded depth), or null.</summary>
+    private INpcGetter? ResolveLeveledNpc(ILeveledNpcGetter leveled, int depth)
+    {
+        if (depth > 8) return null;
+        foreach (var entry in leveled.Entries ?? [])
+        {
+            if (entry.Data?.Reference.FormKey is not { IsNull: false } key) continue;
+            if (_game.Resolve<INpcGetter>(key) is { } npc) return npc;
+            if (_game.Resolve<ILeveledNpcGetter>(key) is { } nested) return ResolveLeveledNpc(nested, depth + 1);
+        }
+        return null;
+    }
+
+    /// <summary>The light marker NIF by light type: shadow hemisphere, shadow omnidirectional,
+    /// spotlight (shadow or not), plain omnidirectional.</summary>
+    private static string LightMarkerModel(ILightGetter light)
+    {
+        var flags = light.Flags;
+        if (flags.HasFlag(Light.Flag.ShadowHemisphere)) return @"meshes\marker_halfomni.nif";
+        if (flags.HasFlag(Light.Flag.ShadowOmnidirectional)) return @"meshes\marker_lightshadow.nif";
+        if (flags.HasFlag(Light.Flag.SpotLight) || flags.HasFlag(Light.Flag.ShadowSpotlight)) return @"meshes\marker_spotlight.nif";
+        return @"meshes\marker_light.nif";
+    }
 
     private static Vector3 Rgb(System.Drawing.Color c) => new(c.R / 255f, c.G / 255f, c.B / 255f);
     private static TK Tk(System.Drawing.Color c) => new(c.R / 255f, c.G / 255f, c.B / 255f);

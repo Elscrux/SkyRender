@@ -56,6 +56,8 @@ namespace SkyRender.CellDemo;
 ///                       selection (CellStreamer): cells within --radius grid cells of the
 ///                       camera's cell load as it moves and unload when they leave it
 /// --radius N            the streaming radius in grid cells (default 2: a 5×5 Neighbourhood)
+/// --show-disabled       start with the initially disabled references shown (the viewport's
+///                       ShowDisabledRefs view option; N toggles it at runtime)
 /// --flicker N           after the scene settles, diff N consecutive frames pixel-by-pixel and
 ///                       log each frame's renderer state; a static scene must not change
 /// </code>

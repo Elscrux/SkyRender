@@ -73,6 +73,9 @@ internal sealed class GameData : IDisposable
     private readonly IGameEnvironment<ISkyrimMod, ISkyrimModGetter> _env;
     private readonly Dictionary<FormKey, List<(int Mod, ICellGetter Cell)>> _cellCopies = new();
     private readonly Dictionary<FormKey, List<(int Mod, IWorldspaceGetter World)>> _worldCopies = new();
+    private readonly Dictionary<FormKey, CellEntry> _cellEntries = new();
+    private List<TeleportEntry>? _teleports;
+    private Dictionary<FormKey, List<TeleportEntry>>? _teleportsByDest;
 
     private GameData(IGameEnvironment<ISkyrimMod, ISkyrimModGetter> env, List<ISkyrimModGetter> mods)
     {
@@ -126,6 +129,7 @@ internal sealed class GameData : IDisposable
             log.LogMessage($"Load order: {mods.Count} plugin(s) from {env.DataFolderPath.Path}"
                 + (missing.Count > 0 ? $"; {missing.Count} listed but not present: {string.Join(", ", missing.Take(8))}" : ""));
             var data = new GameData(env, mods);
+            data.Log = log;
             data.BuildIndex(ct);
             log.LogMessage($"Indexed {data.Interiors.Count} interior and {data.Worlds.Sum(w => w.Cells.Count)} exterior cell(s) " +
                 $"in {data.Worlds.Count} worldspace(s), {clock.ElapsedMilliseconds} ms.");
@@ -184,6 +188,7 @@ internal sealed class GameData : IDisposable
                 Mods[winner.Mod].ModKey.FileName,
                 cellWorld.TryGetValue(key, out var wk) ? wk : null,
                 winner.Cell.Grid?.Point is { } p && cellWorld.ContainsKey(key) ? (p.X, p.Y) : null);
+            _cellEntries[key] = entry;
             if (entry.World is { } w && worlds.TryGetValue(w, out var we))
             {
                 we.Cells.Add(entry);
@@ -226,6 +231,80 @@ internal sealed class GameData : IDisposable
     /// <summary>A cell's copies, in load order (empty when the cell is unknown).</summary>
     public IReadOnlyList<(int Mod, ICellGetter Cell)> CellCopies(FormKey cell)
         => _cellCopies.TryGetValue(cell, out var l) ? l : Array.Empty<(int, ICellGetter)>();
+
+    /// <summary>The cell index's entry for a FormKey, or null.</summary>
+    public CellEntry? Cell(FormKey cell) => _cellEntries.TryGetValue(cell, out var e) ? e : null;
+
+    /// <summary>The worldspace index's entry for a FormKey, or null.</summary>
+    public WorldEntry? World(FormKey world) => Worlds.FirstOrDefault(w => w.Key == world);
+
+    /// <summary>The game's teleport index: every load door with a teleport destination, as
+    /// <see cref="TeleportEntry"/> records keyed by their destination door. Built once, on
+    /// first use, by walking every cell's references (a few seconds over the full load order;
+    /// logged). The cell walk reads it to place the incoming-teleport markers of the cell it
+    /// draws: a door elsewhere whose destination door stands in this cell.</summary>
+    public IReadOnlyList<TeleportEntry> Teleports
+    {
+        get { EnsureTeleportIndex(); return _teleports!; }
+    }
+
+    /// <summary>The teleport entries whose destination door is <paramref name="destDoor"/>
+    /// (empty when the index has none — the door is not a teleport destination).</summary>
+    public IReadOnlyList<TeleportEntry> TeleportsTo(FormKey destDoor)
+    {
+        EnsureTeleportIndex();
+        return _teleportsByDest!.TryGetValue(destDoor, out var l) ? l : Array.Empty<TeleportEntry>();
+    }
+
+    private void EnsureTeleportIndex()
+    {
+        if (_teleports is not null) return;
+        var clock = Stopwatch.StartNew();
+        var teleports = new List<TeleportEntry>();
+        var byDest = new Dictionary<FormKey, List<TeleportEntry>>();
+        for (int m = 0; m < Mods.Count; m++)
+        {
+            var mod = Mods[m];
+            foreach (var block in mod.Cells.Records)
+                foreach (var sub in block.SubBlocks)
+                    foreach (var cell in sub.Cells)
+                        CollectTeleports(cell, teleports, byDest);
+            foreach (var world in mod.Worldspaces.Records)
+                foreach (var block in world.SubCells)
+                    foreach (var sub in block.Items)
+                        foreach (var cell in sub.Items)
+                            CollectTeleports(cell, teleports, byDest);
+        }
+        _teleports = teleports;
+        _teleportsByDest = byDest;
+        Log?.LogMessage($"Indexed {teleports.Count} teleport destination(s) in {clock.ElapsedMilliseconds} ms.");
+    }
+
+    private void CollectTeleports(ICellGetter cell, List<TeleportEntry> teleports,
+        Dictionary<FormKey, List<TeleportEntry>> byDest)
+    {
+        foreach (var block in new[] { cell.Temporary, cell.Persistent })
+        {
+            if (block is null) continue;
+            foreach (var po in block.OfType<IPlacedObjectGetter>())
+            {
+                if (po.TeleportDestination is not { } td) continue;
+                var entry = new TeleportEntry(
+                    po.FormKey, cell.FormKey, td.Door.FormKey,
+                    new System.Numerics.Vector3(td.Position.X, td.Position.Y, td.Position.Z),
+                    new System.Numerics.Vector3(td.Rotation.X, td.Rotation.Y, td.Rotation.Z),
+                    po.Placement is { } p
+                        ? new System.Numerics.Vector3(p.Position.X, p.Position.Y, p.Position.Z)
+                        : System.Numerics.Vector3.Zero);
+                teleports.Add(entry);
+                if (!byDest.TryGetValue(td.Door.FormKey, out var list))
+                    byDest[td.Door.FormKey] = list = new List<TeleportEntry>(1);
+                list.Add(entry);
+            }
+        }
+    }
+
+    internal IRenderLogger? Log { get; set; }
 
     /// <summary>A worldspace's copies, in load order: their TopCell holds the persistent references.</summary>
     public IReadOnlyList<(int Mod, IWorldspaceGetter World)> WorldCopies(FormKey world)
