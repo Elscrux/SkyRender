@@ -1,0 +1,65 @@
+namespace SkyRender.Viewport.Session;
+
+/// <summary>The grouped render settings a host toggles at runtime. Every option is a
+/// pass-through to an existing renderer toggle — the session applies them to the
+/// <see cref="GlRenderer"/> each frame, so meshes added later pick them up too. Options whose
+/// feature does not exist yet (markers, navmesh, collision) are deliberately absent until
+/// their phase lands.
+///
+/// <para>A record: configure at build time through the builder's <c>WithViewOptions</c> with a
+/// <c>with</c> expression, and change at runtime through <see cref="ViewportSession.ApplyView"/>
+/// (the session applies a changed record on the next frame; record equality is the change
+/// test). A host's per-mesh wireframe survives frames where no option changed.</para></summary>
+public sealed record ViewOptions
+{
+    /// <summary>Draw every mesh as wireframe (sets <see cref="GlMesh.ShowWireframe"/>).</summary>
+    public bool Wireframe { get; init; }
+
+    public bool Shadows { get; init; } = true;
+    public bool AmbientOcclusion { get; init; }
+    public bool Bloom { get; init; } = true;
+    public bool ToneMapping { get; init; }
+    public bool FrustumCulling { get; init; } = true;
+    public bool MultiDrawIndirect { get; init; } = true;
+
+    /// <summary>Draw the editor marker shapes (the Creation Kit's pick handles, which the
+    /// game never draws). Default false — the game-accurate view. While off the markers are
+    /// also unpickable, so a click cannot land on a hidden handle. The session's
+    /// <see cref="ViewportAction.ToggleEditorMarkers"/> action flips it.</summary>
+    public bool ShowEditorMarkers { get; init; }
+
+    /// <summary>Draw the shapes of references the game would not enable at start (the
+    /// initially disabled flag, or an enable-parent chain that resolves disabled). Default
+    /// false — the game-accurate view. While off they are also unpickable and cast no
+    /// shadows. The session's <see cref="ViewportAction.ToggleDisabledRefs"/> action flips
+    /// it.</summary>
+    public bool ShowDisabledRefs { get; init; }
+
+    /// <summary>Draw the water surfaces (the cell's water quads and the LOD water). Default
+    /// true — the game-accurate view. The session's <see cref="ViewportAction.ToggleWater"/>
+    /// action flips it.</summary>
+    public bool ShowWater { get; init; } = true;
+
+    /// <summary>Light the scene (ambient, directional, point lights, environment maps).
+    /// Default true. Off renders every mesh fullbright — the finished albedo with no light
+    /// shading — so geometry reads clearly while editing. The session's
+    /// <see cref="ViewportAction.ToggleLighting"/> action flips it.</summary>
+    public bool Lighting { get; init; } = true;
+
+    internal void Apply(GlRenderer renderer)
+    {
+        renderer.EnableShadows = Shadows;
+        renderer.EnableAmbientOcclusion = AmbientOcclusion;
+        renderer.EnableBloom = Bloom;
+        renderer.EnableToneMapping = ToneMapping;
+        renderer.EnableFrustumCulling = FrustumCulling;
+        renderer.EnableMultiDrawIndirect = MultiDrawIndirect;
+        renderer.ShowEditorMarkers = ShowEditorMarkers;
+        renderer.ShowDisabledRefs = ShowDisabledRefs;
+        renderer.ShowWater = ShowWater;
+        renderer.EnableLighting = Lighting;
+        // Applied together with the other options, so a host's per-mesh wireframe (missing
+        // textures) survives as long as no option changes.
+        foreach (var mesh in renderer.Meshes) mesh.ShowWireframe = Wireframe;
+    }
+}

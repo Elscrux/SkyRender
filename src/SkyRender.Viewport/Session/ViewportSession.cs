@@ -1,0 +1,981 @@
+using System.Collections.Concurrent;
+using OpenTK.Mathematics;
+using SkyRender.Viewport.Debug;
+using SkyRender.Viewport.Editing;
+using SkyRender.Viewport.Input;
+using SkyRender.Viewport.Scene;
+using SkyRender.Viewport.Selection;
+namespace SkyRender.Viewport.Session;
+
+/// <summary>
+/// The host-facing viewport session: a facade over an unchanged <see cref="GlRenderer"/> that
+/// adds what an interactive host needs — a scene graph, internal navigation (orbit or
+/// first-person), an
+/// input map, grouped view options and debug draw — with a formal communication model:
+///
+/// <para><b>Down</b> (host → renderer): thread-safe commands via <see cref="Post"/>, drained
+/// at the start of the next frame. <b>Up</b> (renderer → host): events, marshaled to the UI
+/// thread by the host. The session implements <see cref="IViewportInputSink"/>: a host control
+/// forwards its raw input in (the control never decides what input means), the input map turns
+/// it into actions, the camera controller consumes them.</para>
+///
+/// <para>The session is long-lived and mutable: features are configured at build time through
+/// the builder and re-configured later through validated swaps (<see cref="ApplyInput"/>,
+/// <see cref="ApplyView"/>, <see cref="ApplySelection"/>) that re-run the same dependency
+/// checks. A host that drives the renderer directly keeps doing so — the session is opt-in and
+/// never changes the renderer's behavior by itself.</para>
+/// </summary>
+public sealed class ViewportSession : IViewportInputSink, IDisposable
+{
+    private readonly GlRenderer _renderer;
+    private readonly bool _ownsRenderer;
+    private readonly ConcurrentQueue<Action<ViewportFrame>> _commands = new();
+    private readonly ViewportInputState _input = new();
+    private readonly HashSet<ViewportAction> _triggers = [];
+    private ViewOptions? _appliedOptions;
+    private bool _disposed;
+
+    internal ViewportSession(GlRenderer renderer, bool ownsRenderer, bool sceneGraph,
+        InputOptions input, ViewOptions view, bool debugDraw, DebugDrawOptions debugOptions,
+        bool selection, SelectionOptions selectionOptions)
+    {
+        _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
+        _ownsRenderer = ownsRenderer;
+        Options = view ?? throw new ArgumentNullException(nameof(view));
+        _selectionOptions = selectionOptions ?? throw new ArgumentNullException(nameof(selectionOptions));
+
+        if (sceneGraph)
+        {
+            Scene = new SceneGraph(renderer);
+            Scene.NodeChanged += args => NodeChanged?.Invoke(args);
+        }
+        if (selection)
+        {
+            if (Scene is null) throw new ArgumentException("Selection needs the scene graph.");
+            Selection = new SelectionSet(Scene, selectionOptions);
+            Selection.Changed += args => SelectionChanged?.Invoke(args);
+            // Reads the options live, so SelectableKinds changes apply without a rebuild.
+            _pickFilter = selectionOptions.IsSelectable;
+        }
+        if (debugDraw)
+        {
+            Debug = new DebugDraw { MaxShapes = debugOptions.MaxShapes, LineWidth = debugOptions.LineWidth };
+            renderer.Overlays.Add(Debug);
+        }
+        Input = input.Create();
+    }
+
+    /// <summary>Builds a session around a renderer the host created, initialized and keeps
+    /// disposing itself (today's lifetime model).</summary>
+    public static ViewportSessionBuilder Wrap(GlRenderer renderer) => new(renderer, ownsRenderer: false);
+
+    /// <summary>Builds a session that takes the renderer's lifetime: disposing the session
+    /// disposes the renderer.</summary>
+    public static ViewportSessionBuilder Own(GlRenderer renderer) => new(renderer, ownsRenderer: true);
+
+    public GlRenderer Renderer => _renderer;
+    /// <summary>The scene graph, or null when the feature is off.</summary>
+    public SceneGraph? Scene { get; }
+    /// <summary>The renderer-facing camera state. In orbit mode the target is the pivot — set
+    /// it to a selected object's position to orbit around the selection.</summary>
+    public OrbitCamera Camera => _navigation.Camera;
+    /// <summary>How the user moves through the view.</summary>
+    public NavigationMode NavigationMode { get => _navigation.Mode; set => _navigation.SetMode(value); }
+    /// <summary>Fly speed in world units per second (Shift multiplies it while held; the wheel
+    /// scales it in first person).</summary>
+    public float FlySpeed { get => _navigation.FlySpeed; set => _navigation.FlySpeed = value; }
+    public InputMap Input { get; private set; }
+
+    /// <summary>The grouped render settings. A record: read it freely, change it through
+    /// <see cref="ApplyView"/> — the session applies a changed record on the next frame.</summary>
+    public ViewOptions Options { get; private set; }
+    public DebugDraw? Debug { get; }
+    /// <summary>The selection state, or null when the feature is off. Picking runs in the
+    /// frame loop: a clean click picks under the cursor, a Ctrl+drag rubber-band picks the
+    /// area, moving the pointer hovers.</summary>
+    public SelectionSet? Selection { get; }
+    /// <summary>The node under the pointer, or null. Only updated when the selection
+    /// feature is on and <see cref="SelectionOptions.HoverEnabled"/> is set.</summary>
+    public SceneNode? Hovered => Selection?.Hovered is { } id ? Scene?.Find(id) : null;
+
+    /// <summary>Raised when the selection changes, on the GL thread.</summary>
+    public event Action<SelectionChangedEventArgs>? SelectionChanged;
+    /// <summary>Raised when the hovered node changes, on the GL thread.</summary>
+    public event Action<SceneNode?>? HoverChanged;
+    /// <summary>The input accumulated since the last frame, for hosts that want it directly.</summary>
+    public ViewportInputState InputState => _input;
+
+    private readonly ViewportNavigation _navigation = new();
+    private SelectionOptions _selectionOptions;
+    private Func<SceneNode, bool>? _pickFilter;
+    // A click in flight: pressed, waiting for the release to decide pick vs drag.
+    private (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers)? _pendingSelect;
+    private float _pendingSelectTravel;
+    private bool _areaSelecting;
+    private (float X, float Y) _areaStart;
+    private SceneNode? _hovered;
+    private bool _hoverChecked;
+
+    /// <summary>Raised for scene-graph adds, removes, transform and visibility changes, on the
+    /// thread that made the change; the host marshals to its UI thread.</summary>
+    public event Action<NodeChangedEventArgs>? NodeChanged;
+
+    /// <summary>Raised when the user clicks an incoming-teleport marker (a node whose
+    /// <see cref="SceneNode.Tag"/> is a <see cref="TeleportLink"/>), on the GL thread. The
+    /// marker is only pickable while the editor markers are shown, so this fires only then.
+    /// The host navigates to the link's cell (and frames the door) — the session knows
+    /// nothing about cells.</summary>
+    public event Action<TeleportLink>? TeleportMarkerActivated;
+
+    // ---- transform editing ----
+
+    /// <summary>The transform gizmo: axis arrows at the selection's pivot; press an axis and
+    /// drag to move, turn or scale the selected nodes' placements. Every placement change
+    /// fires <see cref="NodeChanged"/> (TransformChanged) so a host syncs records live; a
+    /// host pushes record changes back through <see cref="SceneNode.SetPlacement"/>.</summary>
+    public TransformGizmo Gizmo { get; } = new();
+    /// <summary>What the gizmo does (move, turn, scale). Also settable through the
+    /// TransformTranslate / TransformRotate / TransformScale actions (G / R / T).</summary>
+    public TransformMode TransformMode
+    {
+        get => Gizmo.Mode;
+        set => Gizmo.Mode = value;
+    }
+
+    private Vector3? _gizmoPivot;
+    private GizmoPart _gizmoHover;
+    private GizmoDrag? _gizmoDrag;
+    private List<(SceneNode Node, BoxFaceHandle Handle, Vector3 Center, Vector3 Normal)> _boundsHandles = [];
+    private List<(BoxFaceHandle Handle, Vector3 Center, Vector3 Normal)> _boundsHandleViews = [];
+    private BoxFaceHandle? _boundsHover;
+    private BoundsDrag? _boundsDrag;
+
+    // ---- undo / redo ----
+
+    private readonly List<IViewportEdit> _undoStack = [];
+    private readonly List<IViewportEdit> _redoStack = [];
+    /// <summary>How many editing actions undo still reverses.</summary>
+    public int CanUndo => _undoStack.Count;
+    /// <summary>How many undone actions redo still reapplies.</summary>
+    public int CanRedo => _redoStack.Count;
+
+    /// <summary>Reverses the last editing action (move, rotate, scale, bounds, hide,
+    /// delete). The reversal fires the same node events the action fired, so a host syncs
+    /// its records through the same path.</summary>
+    public void Undo()
+    {
+        if (_undoStack.Count == 0) return;
+        var edit = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        edit.Undo(this);
+        _redoStack.Add(edit);
+    }
+
+    /// <summary>Reapplies the last undone editing action.</summary>
+    public void Redo()
+    {
+        if (_redoStack.Count == 0) return;
+        var edit = _redoStack[^1];
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        edit.Redo(this);
+        _undoStack.Add(edit);
+    }
+
+    /// <summary>Records a completed editing action (a new action clears the redo stack, as
+    /// every undo system does).</summary>
+    private void PushEdit(IViewportEdit edit)
+    {
+        _undoStack.Add(edit);
+        _redoStack.Clear();
+    }
+
+    private sealed class GizmoDrag
+    {
+        public required GizmoPart Part;
+        public required Vector3 Pivot;
+        public Vector3 StartAxisPoint;      // axis translate / axis bounds-scale
+        public float StartAxisT;            // axis bounds-scale (distance along the axis)
+        public Vector3 StartPlaneHit;       // plane translate
+        public float StartAngle;            // rotate (angle on the grabbed circle)
+        public float StartMouseX;           // rotate (heading follows horizontal drag)
+        public float StartMouseY;           // centre scale (the drag reads the pointer's movement)
+        public float StartPivotDistance;    // axis bounds-scale (radial ratio)
+        public float ScaleDirX, ScaleDirY;  // centre scale (the drag's screen direction at grab)
+        public required List<(SceneNode Node, NodePlacement Placement)> Starts;
+        /// <summary>The selected nodes' bounds at grab time (scale mode: the centre scales
+        /// them all, an axis scales its own dimension).</summary>
+        public List<(SceneNode Node, System.Numerics.Vector3 Bounds)> BoundStarts = [];
+    }
+
+    /// <summary>An in-progress bounds drag: the node's box face being pushed, the screen-aligned
+    /// drag plane (through the face centre, along the camera's forward at grab time — both mesh
+    /// space), the face's outward normal and the extents at the start (Z-up world axes).</summary>
+    private sealed class BoundsDrag
+    {
+        public required SceneNode Node;
+        public required BoxFaceHandle Handle;
+        public required System.Numerics.Vector3 StartBounds;
+        public required Vector3 PlanePoint;
+        public required Vector3 PlaneNormal;
+        public required Vector3 FaceNormal;
+    }
+
+    private void UpdateTransformGizmo(SelectionSet? selection, int viewportWidth, int viewportHeight)
+    {
+        var state = _input;
+        _gizmoPivot = null;
+        _gizmoHover = GizmoPart.None;
+
+        // G / R / T switch what the gizmo does — even before the pointer has moved.
+        if (ConsumeTrigger(ViewportAction.TransformTranslate)) Gizmo.Mode = TransformMode.Translate;
+        if (ConsumeTrigger(ViewportAction.TransformRotate)) Gizmo.Mode = TransformMode.Rotate;
+        if (ConsumeTrigger(ViewportAction.TransformScale)) Gizmo.Mode = TransformMode.Scale;
+
+        if (selection is null || !state.HasMouse) { EndGizmoDrag(); return; }
+
+        var pivot = SelectionPivot(selection);
+        if (pivot is not { } p) { EndGizmoDrag(); return; }
+        _gizmoPivot = p;
+        bool hasBounds = selection.Nodes.Any(id => Scene?.Find(id)?.Bounds is not null);
+
+        // The selected nodes' editable boxes: face handles for bounds drags (translate mode
+        // only — scale mode resizes bounds through its own axis and centre handles).
+        _boundsHandles = Gizmo.Mode == TransformMode.Translate ? BoundsHandles(selection) : [];
+        _boundsHandleViews = _boundsHandles.Select(h => (h.Handle, h.Center, h.Normal)).ToList();
+        _boundsHover = null;
+
+        if (_gizmoDrag is { } drag)
+        {
+            ApplyGizmoDrag(drag, state, viewportWidth, viewportHeight);
+            if (Debug is not null) Gizmo.Draw(Debug, Camera, p, drag.Part, Gizmo.Mode, hasBounds, viewportHeight);
+            if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndGizmoDrag();
+            return;
+        }
+
+        if (_boundsDrag is { } boundsDrag)
+        {
+            ApplyBoundsDrag(boundsDrag, state, viewportWidth, viewportHeight);
+            if (Debug is not null)
+            {
+                Gizmo.Draw(Debug, Camera, p, GizmoPart.None, Gizmo.Mode, hasBounds, viewportHeight);
+                Gizmo.DrawBoxHandles(Debug, _boundsHandleViews, boundsDrag.Handle, HandleSize(boundsDrag.Node));
+            }
+            if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndGizmoDrag();
+            return;
+        }
+
+        _gizmoHover = Gizmo.PickPart(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight,
+            p, Gizmo.Mode, hasBounds);
+
+        // A press grabs a drag: the select flow and the orbit stand down. Priority: a box
+        // face's centre handle (the most specific bounds intent), then the gizmo's own
+        // handles — centre, planes, axes.
+        if (_triggers.Contains(ViewportAction.Select)
+            && Gizmo.PickBoxHandle(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight, _boundsHandleViews)
+                is { } handle)
+        {
+            // A press on a box face's centre handle resizes that face: the select flow and
+            // the orbit stand down, the same as an axis grab. The drag plane is the
+            // screen-aligned plane through the face centre; the hit's slide along the face's
+            // outward normal is the extent change (an edge-on face barely resizes — orbit
+            // first, like the CK).
+            _triggers.Remove(ViewportAction.Select);
+            _navigation.DragSuppressed = true;
+            var entry = _boundsHandles.First(h => h.Handle == handle);
+            var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
+            var forward = Camera.GetEyePosition() - Camera.Target;
+            _boundsDrag = new BoundsDrag
+            {
+                Node = entry.Node,
+                Handle = handle,
+                StartBounds = entry.Node.Bounds!.Value,
+                PlanePoint = TransformGizmo.RayPlaneHit(ray, entry.Center, forward) ?? entry.Center,
+                PlaneNormal = forward,
+                FaceNormal = entry.Normal,
+            };
+            _boundsHover = handle;
+        }
+        else if (_triggers.Contains(ViewportAction.Select)
+            && _gizmoHover.Kind != GizmoPartKind.None)
+        {
+            _triggers.Remove(ViewportAction.Select);
+            _navigation.DragSuppressed = true;
+            var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
+            var gizmoDrag = new GizmoDrag
+            {
+                Part = _gizmoHover,
+                Pivot = p,
+                StartMouseX = state.MouseX,
+                StartMouseY = state.MouseY,
+                StartPivotDistance = RayPivotDistance(ray, p),
+                Starts = selection.Nodes
+                    .Select(id => Scene!.Find(id))
+                    .Where(n => n is { Placement: not null })
+                    .Select(n => (n!, n!.Placement!))
+                    .ToList(),
+                BoundStarts = selection.Nodes
+                    .Select(id => Scene!.Find(id))
+                    .Where(n => n is { Bounds: not null })
+                    .Select(n => (n!, n!.Bounds!.Value))
+                    .ToList(),
+            };
+            switch (gizmoDrag.Part.Kind)
+            {
+                case GizmoPartKind.Center:
+                case GizmoPartKind.Axis when Gizmo.Mode == TransformMode.Scale:
+                    // The uniform-scale drag reads the pointer's movement along the screen
+                    // direction from the pivot to the grab point (out = grow, in = shrink).
+                    // Grabbed dead on the pivot that direction is undefined — up grows. The
+                    // scale axis tips use it too when the selection has no bounds to resize
+                    // (a plain model scales uniformly from any handle).
+                    if (TransformGizmo.ProjectToScreen(Camera, p, viewportWidth, viewportHeight) is { } pivotScreen)
+                    {
+                        var dir = new Vector2(state.MouseX - pivotScreen.X, state.MouseY - pivotScreen.Y);
+                        if (dir.Length < 2f) dir = new Vector2(0f, -1f);
+                        dir /= dir.Length;
+                        gizmoDrag.ScaleDirX = dir.X;
+                        gizmoDrag.ScaleDirY = dir.Y;
+                    }
+                    if (gizmoDrag.Part.Kind == GizmoPartKind.Axis)
+                    {
+                        gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Part.Axis);
+                        gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                    }
+                    break;
+                case GizmoPartKind.Axis:
+                    gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Part.Axis);
+                    // The axis scale's ratio measures along the axis from the pivot; a grab
+                    // at the pivot would divide by zero, so fall back to the radial measure.
+                    gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                    if (Gizmo.Mode == TransformMode.Rotate)
+                    {
+                        // The angle on the grabbed circle at grab time; the drag's delta
+                        // turns the selection about that circle's axis.
+                        var hit = TransformGizmo.RayPlaneHit(ray, p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                        gizmoDrag.StartAngle = hit is { } h
+                            ? TransformGizmo.PlaneAngle(p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis), h)
+                            : 0f;
+                    }
+                    break;
+                case GizmoPartKind.Plane:
+                    var planeNormal = Vector3.Normalize(Vector3.Cross(
+                        TransformGizmo.AxisDirection(gizmoDrag.Part.Axis),
+                        TransformGizmo.AxisDirection(gizmoDrag.Part.Axis2)));
+                    gizmoDrag.StartPlaneHit = TransformGizmo.RayPlaneHit(ray, p, planeNormal) ?? p;
+                    break;
+            }
+            _gizmoDrag = gizmoDrag;
+        }
+        else if (_boundsHandleViews.Count > 0)
+        {
+            _boundsHover = Gizmo.PickBoxHandle(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight,
+                _boundsHandleViews);
+        }
+
+        if (Debug is not null)
+        {
+            Gizmo.Draw(Debug, Camera, p, _gizmoHover, Gizmo.Mode, hasBounds, viewportHeight);
+            if (_boundsHandles.Count > 0)
+                Gizmo.DrawBoxHandles(Debug, _boundsHandleViews, _boundsHover, HandleSize(null));
+        }
+    }
+
+    /// <summary>The face handles of every selected node that carries editable bounds, in mesh
+    /// space (the node's transform maps them to the screen).</summary>
+    private List<(SceneNode Node, BoxFaceHandle Handle, Vector3 Center, Vector3 Normal)> BoundsHandles(
+        SelectionSet selection)
+    {
+        var handles = new List<(SceneNode, BoxFaceHandle, Vector3, Vector3)>();
+        foreach (var id in selection.Nodes)
+            if (Scene?.Find(id) is { } node && node.Bounds is { } bounds)
+            {
+                // Z-up extents to mesh-space axes: (x, y, z) → (x, z, y), the same mapping
+                // the trigger box mesh is built with.
+                var meshExtents = new Vector3(bounds.X, bounds.Z, bounds.Y);
+                foreach (var (handle, center, normal) in TransformGizmo.BoxFaceHandles(
+                    node.Transform.ExtractTranslation(), meshExtents, node.Transform))
+                    handles.Add((node, handle, center, normal));
+            }
+        return handles;
+    }
+
+    /// <summary>The face-handle square's world size: a fraction of the box's smallest half
+    /// extent, clamped so tiny and huge boxes stay readable. Null takes the first handle's
+    /// node (the drag frame's node).</summary>
+    private float HandleSize(SceneNode? node)
+    {
+        var bounds = node?.Bounds ?? _boundsHandles.FirstOrDefault(h => h.Node.Bounds is not null).Node.Bounds;
+        if (bounds is not { } b) return 0.5f;
+        float smallest = MathF.Min(b.X, MathF.Min(b.Y, b.Z));
+        return Math.Clamp(smallest * 0.2f, 0.1f, 4f);
+    }
+
+    private void ApplyBoundsDrag(BoundsDrag drag, ViewportInputState state, int viewportWidth, int viewportHeight)
+    {
+        var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
+        if (TransformGizmo.RayPlaneHit(ray, drag.PlanePoint, drag.PlaneNormal) is not { } hit) return;
+        // The hit slides in the screen-aligned plane; its component along the face's outward
+        // normal (sign included) is the extent change. The mesh-space axis maps back to the
+        // Z-up bounds component (mesh x → x, mesh y → z, mesh z → y).
+        float change = Vector3.Dot(hit - drag.PlanePoint, drag.FaceNormal);
+        var start = drag.StartBounds;
+        var bounds = drag.Handle.Axis switch
+        {
+            GizmoAxis.X => new System.Numerics.Vector3(MathF.Max(start.X + change, 0.01f), start.Y, start.Z),
+            GizmoAxis.Y => new System.Numerics.Vector3(start.X, start.Y, MathF.Max(start.Z + change, 0.01f)),
+            _ => new System.Numerics.Vector3(start.X, MathF.Max(start.Y + change, 0.01f), start.Z),
+        };
+        drag.Node.SetBounds(bounds);
+    }
+
+    private void EndGizmoDrag()
+    {
+        if (_gizmoDrag is { } drag)
+        {
+            // The drag's placements moved live; record before/after for undo.
+            var entries = drag.Starts
+                .Select(s => (s.Node, s.Placement, s.Node.Placement ?? s.Placement))
+                .Where(e => e.Item2 != e.Item3)
+                .ToList();
+            if (entries.Count > 0) PushEdit(new TransformEdit(entries));
+            _gizmoDrag = null;
+            _navigation.DragSuppressed = false;
+        }
+        if (_boundsDrag is { } boundsDrag)
+        {
+            var after = boundsDrag.Node.Bounds ?? boundsDrag.StartBounds;
+            if (after != boundsDrag.StartBounds)
+                PushEdit(new BoundsEdit([(boundsDrag.Node, boundsDrag.StartBounds, after)]));
+            _boundsDrag = null;
+            _navigation.DragSuppressed = false;
+        }
+    }
+
+    /// <summary>The selection's pivot: the average world position of the selected nodes'
+    /// transforms (mesh space), or null with an empty selection.</summary>
+    private Vector3? SelectionPivot(SelectionSet selection)
+    {
+        Vector3 sum = default;
+        int count = 0;
+        foreach (var id in selection.Nodes)
+            if (Scene?.Find(id) is { } node)
+            {
+                sum += node.Transform.ExtractTranslation();
+                count++;
+            }
+        return count > 0 ? sum / count : null;
+    }
+
+    /// <summary>Snap every selected node to the surface below it: a ray straight down from
+    /// each node's origin (its own and the other selected nodes' shapes excluded), the
+    /// origin lands on the first hit. Nodes with nothing below stay put. Undoable.</summary>
+    private void SnapSelectionToGround(SelectionSet selection, SceneGraph scene)
+    {
+        var selected = selection.Nodes.Select(id => scene.Find(id)).Where(n => n is not null).Select(n => n!).ToList();
+        var excluded = selected.Select(n => n.Id).ToHashSet();
+        var entries = new List<(SceneNode, NodePlacement, NodePlacement)>();
+        foreach (var node in selected)
+        {
+            if (node.Placement is not { } start) continue;
+            var origin = node.Transform.ExtractTranslation();
+            var ray = new Ray(origin, -Vector3.UnitY);   // mesh down is the world's down
+            if (ViewportPicker.Pick(scene, ray, n => !excluded.Contains(n.Id)) is not { } pick) continue;
+            var hitWorld = SkyRender.World.ReferencePlacement.ToWorldSpace(pick.Point);
+            var after = start with { Position = hitWorld };
+            if (after == start) continue;
+            node.SetPlacement(after);
+            entries.Add((node, start, after));
+        }
+        if (entries.Count > 0) PushEdit(new TransformEdit(entries));
+    }
+
+    private void ApplyGizmoDrag(GizmoDrag drag, ViewportInputState state, int viewportWidth, int viewportHeight)
+    {
+        var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
+        switch (Gizmo.Mode)
+        {
+            case TransformMode.Translate when drag.Part.Kind == GizmoPartKind.Axis:
+            {
+                var delta = TransformGizmo.ClosestPointOnAxis(ray, drag.Pivot, drag.Part.Axis) - drag.StartAxisPoint;
+                ApplyPlacementDelta(drag, SkyRender.World.ReferencePlacement.ToWorldSpace(delta));
+                break;
+            }
+            case TransformMode.Translate when drag.Part.Kind == GizmoPartKind.Plane:
+            {
+                // The hit slides in the two axes' plane; its components along each axis are
+                // the movement (both at once).
+                var normal = Vector3.Normalize(Vector3.Cross(
+                    TransformGizmo.AxisDirection(drag.Part.Axis),
+                    TransformGizmo.AxisDirection(drag.Part.Axis2)));
+                if (TransformGizmo.RayPlaneHit(ray, drag.Pivot, normal) is not { } hit) return;
+                var delta = hit - drag.StartPlaneHit;
+                var meshDelta = TransformGizmo.AxisDirection(drag.Part.Axis) * Vector3.Dot(delta, TransformGizmo.AxisDirection(drag.Part.Axis))
+                    + TransformGizmo.AxisDirection(drag.Part.Axis2) * Vector3.Dot(delta, TransformGizmo.AxisDirection(drag.Part.Axis2));
+                ApplyPlacementDelta(drag, SkyRender.World.ReferencePlacement.ToWorldSpace(meshDelta));
+                break;
+            }
+            case TransformMode.Rotate when drag.Part.Kind == GizmoPartKind.Axis:
+            {
+                // Turn about the grabbed circle's axis through the pivot: the positions
+                // orbit and the matching Euler angle follows. The circle's plane hit gives
+                // the pointer's angle on the circle; the delta from the grab turns.
+                var axisDir = TransformGizmo.AxisDirection(drag.Part.Axis);
+                if (TransformGizmo.RayPlaneHit(ray, drag.Pivot, axisDir) is not { } hit) return;
+                float angle = TransformGizmo.WrapAngle(
+                    TransformGizmo.PlaneAngle(drag.Pivot, axisDir, hit) - drag.StartAngle);
+                // Mesh axis → world axis and Euler component: mesh X is world X, mesh Y is
+                // the world's up (Z), mesh Z is world -Y. The engine's Euler turns clockwise
+                // about the positive world axis, hence the minus (the mesh-Z case turns
+                // about -Y, so its Euler Y gains the angle).
+                var (worldAxis, eulerIndex) = drag.Part.Axis switch
+                {
+                    GizmoAxis.X => (System.Numerics.Vector3.UnitX, 0),
+                    GizmoAxis.Y => (System.Numerics.Vector3.UnitZ, 2),
+                    _ => (-System.Numerics.Vector3.UnitY, 1),
+                };
+                float eulerSign = drag.Part.Axis == GizmoAxis.Z ? 1f : -1f;
+                var turn = System.Numerics.Quaternion.CreateFromAxisAngle(worldAxis, angle);
+                var pivotWorld = SkyRender.World.ReferencePlacement.ToWorldSpace(drag.Pivot);
+                foreach (var (node, start) in drag.Starts)
+                {
+                    var offset = System.Numerics.Vector3.Transform(start.Position - pivotWorld, turn);
+                    var euler = start.RotationRadians;
+                    float value = eulerSign * angle;
+                    euler = eulerIndex switch
+                    {
+                        0 => new System.Numerics.Vector3(euler.X + value, euler.Y, euler.Z),
+                        1 => new System.Numerics.Vector3(euler.X, euler.Y + value, euler.Z),
+                        _ => new System.Numerics.Vector3(euler.X, euler.Y, euler.Z + value),
+                    };
+                    node.SetPlacement(start with { Position = pivotWorld + offset, RotationRadians = euler });
+                }
+                break;
+            }
+            case TransformMode.Scale when drag.Part.Kind == GizmoPartKind.Center:
+            {
+                // Uniform scale from the centre cube: the pointer's movement along the grab's
+                // screen direction drives an exponential factor — dragging out grows, in
+                // shrinks, continuously. No origin point to find, and crossing the pivot
+                // keeps shrinking instead of flipping to growth (the raw radial ratio's
+                // failing). 100 px of drag is one sensitivity unit.
+                float displacement = ((state.MouseX - drag.StartMouseX) * drag.ScaleDirX
+                    + (state.MouseY - drag.StartMouseY) * drag.ScaleDirY) / 100f;
+                float factor = Math.Clamp(
+                    MathF.Exp(displacement * Gizmo.ScaleDragSensitivity), 1e-3f, 1e3f);
+                foreach (var (node, start) in drag.Starts)
+                    node.SetPlacement(start with { Scale = start.Scale * factor });
+                foreach (var (node, start) in drag.BoundStarts)
+                    node.SetBounds(start * factor);
+                break;
+            }
+            case TransformMode.Scale when drag.Part.Kind == GizmoPartKind.Axis:
+            {
+                // One dimension of a box: the ratio of the pointer's axis distance from the
+                // pivot scales that bounds component alone (mesh x → x, mesh y → z, mesh z → y).
+                var dir = TransformGizmo.AxisDirection(drag.Part.Axis);
+                float now = Vector3.Dot(TransformGizmo.ClosestPointOnAxis(ray, drag.Pivot, drag.Part.Axis) - drag.Pivot, dir);
+                float factor = Math.Clamp(now / MathF.Max(MathF.Abs(drag.StartAxisT), 1e-3f), 1e-3f, 1e3f)
+                    * MathF.Sign(drag.StartAxisT == 0 ? 1 : drag.StartAxisT);
+                foreach (var (node, start) in drag.BoundStarts)
+                {
+                    var b = start;
+                    var bounds = drag.Part.Axis switch
+                    {
+                        GizmoAxis.X => new System.Numerics.Vector3(MathF.Max(b.X * factor, 0.01f), b.Y, b.Z),
+                        GizmoAxis.Y => new System.Numerics.Vector3(b.X, b.Y, MathF.Max(b.Z * factor, 0.01f)),
+                        _ => new System.Numerics.Vector3(b.X, MathF.Max(b.Y * factor, 0.01f), b.Z),
+                    };
+                    node.SetBounds(bounds);
+                }
+                // A plain model has no bounds to resize: an axis drag scales it uniformly,
+                // with the same directional (out grows, in shrinks) measure as the centre.
+                if (drag.BoundStarts.Count == 0)
+                {
+                    float displacement = ((state.MouseX - drag.StartMouseX) * drag.ScaleDirX
+                        + (state.MouseY - drag.StartMouseY) * drag.ScaleDirY) / 100f;
+                    float uniform = Math.Clamp(
+                        MathF.Exp(displacement * Gizmo.ScaleDragSensitivity), 1e-3f, 1e3f);
+                    foreach (var (node, start) in drag.Starts)
+                        node.SetPlacement(start with { Scale = start.Scale * uniform });
+                }
+                break;
+            }
+        }
+    }
+
+    /// <summary>Moves every dragged node by <paramref name="deltaWorld"/> (Z-up) from its
+    /// grab-time placement.</summary>
+    private static void ApplyPlacementDelta(GizmoDrag drag, System.Numerics.Vector3 deltaWorld)
+    {
+        foreach (var (node, start) in drag.Starts)
+            node.SetPlacement(start with { Position = start.Position + deltaWorld });
+    }
+
+    /// <summary>The distance from the pointer ray's closest approach to the pivot (mesh
+    /// space) — the scale drag's measure of how far the pointer is from the pivot.</summary>
+    private static float RayPivotDistance(in Ray ray, Vector3 pivot)
+    {
+        var toPivot = pivot - ray.Origin;
+        float along = Vector3.Dot(toPivot, ray.Direction);
+        return (toPivot - ray.Direction * MathF.Max(along, 0f)).Length;
+    }
+
+    // ---- input sink: the host control forwards raw events here ----
+
+    void IViewportInputSink.KeyDown(ViewportKey key) => _input.KeyDown(key);
+    void IViewportInputSink.KeyUp(ViewportKey key) => _input.KeyUp(key);
+    void IViewportInputSink.PointerMove(float x, float y) => _input.PointerMove(x, y);
+    void IViewportInputSink.ButtonDown(ViewportMouseButton button) => _input.ButtonDown(button);
+    void IViewportInputSink.ButtonUp(ViewportMouseButton button) => _input.ButtonUp(button);
+    void IViewportInputSink.Wheel(float delta) => _input.AddWheel(delta);
+    void IViewportInputSink.FocusLost() => _input.FocusLost();
+
+    // ---- commands ----
+
+    /// <summary>Posts a thread-safe command, executed at the start of the next frame on the GL
+    /// thread. This is the only way a host touches the renderer through the session.</summary>
+    public void Post(Action<ViewportFrame> command) => _commands.Enqueue(command);
+
+    // ---- frame ----
+
+    /// <summary>One frame step, on the GL thread: drains posted commands, applies view-option
+    /// changes, runs the camera controller on the accumulated input, ages debug shapes and
+    /// records one-shot action triggers. Call before <see cref="Render"/>.</summary>
+    public void Update(float dt, int viewportWidth, int viewportHeight)
+    {
+        while (_commands.TryDequeue(out var command))
+        {
+            try { command(new ViewportFrame(_renderer, Scene, Camera, Debug)); }
+            catch (Exception ex) { OnCommandError(ex); }
+        }
+
+        if (_appliedOptions is null || !Options.Equals(_appliedOptions))
+        {
+            Options.Apply(_renderer);
+            _appliedOptions = Options;
+        }
+
+        // One-shot triggers are recorded before the per-frame input state clears.
+        _triggers.Clear();
+        foreach (ViewportAction action in Enum.GetValues<ViewportAction>())
+            if (action != ViewportAction.None && Input.WasTriggered(action, _input))
+                _triggers.Add(action);
+
+        // The transform gizmo: press on an axis grabs the drag (before the navigation and the
+        // select flow see the press), moving updates the selected nodes' placements, release
+        // ends it. Runs before the navigation so a grab can stand the orbit down.
+        UpdateTransformGizmo(Selection, viewportWidth, viewportHeight);
+
+        // The navigation reads the anchor directly (it persists until the next pick or
+        // clear), so nothing to hand over per frame here.
+        _navigation.Update(Input, _input, dt, viewportWidth, viewportHeight);
+
+        if (Selection is { } selection) UpdateSelection(selection, viewportWidth, viewportHeight);
+
+        // M: show or hide the editor markers. The session owns the view options, so the
+        // toggle is handled here; a host that wants the trigger for itself can unbind it.
+        if (ConsumeTrigger(ViewportAction.ToggleEditorMarkers))
+            ApplyView(options => options with { ShowEditorMarkers = !options.ShowEditorMarkers });
+        // N: show or hide the initially disabled references, the same way.
+        if (ConsumeTrigger(ViewportAction.ToggleDisabledRefs))
+            ApplyView(options => options with { ShowDisabledRefs = !options.ShowDisabledRefs });
+        // J / L: water and lighting render toggles, the same way.
+        if (ConsumeTrigger(ViewportAction.ToggleWater))
+            ApplyView(options => options with { ShowWater = !options.ShowWater });
+        if (ConsumeTrigger(ViewportAction.ToggleLighting))
+            ApplyView(options => options with { Lighting = !options.Lighting });
+
+        // H: toggle the selection's hidden state (hide when visible, unhide when hidden).
+        // The selection persists, so pressing H again brings the same nodes back; the host
+        // syncs from the VisibilityChanged events.
+        if (ConsumeTrigger(ViewportAction.ToggleSelectionHidden) && Selection is { } toggleSelection
+            && Scene is { } toggleScene)
+        {
+            var entries = new List<(SceneNode, bool)>();
+            foreach (var id in toggleSelection.Nodes)
+                if (toggleScene.Find(id) is { } node)
+                {
+                    entries.Add((node, node.Visible));
+                    node.Visible = !node.Visible;
+                }
+            if (entries.Count > 0) PushEdit(new VisibilityEdit(entries));
+        }
+        // Ctrl+H / Shift+H: show every hidden node again.
+        if (ConsumeTrigger(ViewportAction.UnhideAll) && Scene is { } scene)
+            foreach (var node in scene.Nodes)
+                if (!node.Visible) node.Visible = true;
+        // Delete: remove the selected nodes and their meshes (the host syncs the record
+        // deletion from the Removed event). Undoable.
+        if (ConsumeTrigger(ViewportAction.DeleteSelection) && Selection is { } delSelection && Scene is { } delScene)
+        {
+            var nodes = delSelection.Nodes.Select(id => delScene.Find(id)).Where(n => n is not null).Select(n => n!).ToList();
+            if (nodes.Count > 0)
+            {
+                PushEdit(new DeleteEdit(nodes));
+                foreach (var node in nodes) delScene.RemoveNode(node.Id);
+                delSelection.Clear();
+            }
+        }
+        // F: snap every selected node to the surface below it (a ray straight down; the
+        // node's origin lands on the first hit). Undoable.
+        if (ConsumeTrigger(ViewportAction.SnapToGround) && Selection is { } snapSelection && Scene is { } snapScene)
+            SnapSelectionToGround(snapSelection, snapScene);
+        // Ctrl+Z / Ctrl+Y: undo and redo the editing actions. A press does one step; only
+        // holding past the repeat delay starts the fast repeat (every 0.05 s), so a quick
+        // click is exactly one step.
+        if (ConsumeTrigger(ViewportAction.Undo))
+        {
+            Undo();
+            _undoRepeat = RepeatDelay;
+        }
+        else if (Input.IsActive(ViewportAction.Undo, _input) && (_undoRepeat -= dt) <= 0f)
+        {
+            Undo();
+            _undoRepeat = RepeatInterval;
+        }
+        if (ConsumeTrigger(ViewportAction.Redo))
+        {
+            Redo();
+            _redoRepeat = RepeatDelay;
+        }
+        else if (Input.IsActive(ViewportAction.Redo, _input) && (_redoRepeat -= dt) <= 0f)
+        {
+            Redo();
+            _redoRepeat = RepeatInterval;
+        }
+
+        Debug?.Update(dt);
+        _input.EndFrame();
+    }
+
+    /// <summary>True once per press of a one-shot action (e.g. <see cref="ViewportAction.Reframe"/>);
+    /// consuming removes it. Read after <see cref="Update"/>.</summary>
+    public bool ConsumeTrigger(ViewportAction action) => _triggers.Remove(action);
+
+    /// <summary>How long a held undo / redo must be held before repeats start, and how long
+    /// a held undo / redo waits between repeats once repeating.</summary>
+    private const float RepeatDelay = 0.35f;
+    private const float RepeatInterval = 0.05f;
+    private float _undoRepeat;
+    private float _redoRepeat;
+
+    /// <summary>The current keybinds as display rows (action label, keys) — what a host's
+    /// on-screen guide shows. Reads the live input map, so rebinds show up.</summary>
+    public IReadOnlyList<(string Action, string Keys)> Keybinds() => ViewportKeyNames.Guide(Input);
+
+    // ---- selection ----
+
+    private void UpdateSelection(SelectionSet selection, int viewportWidth, int viewportHeight)
+    {
+        var state = _input;
+        if (!state.HasMouse) return;
+
+        // Click-to-select: the Select action shares its button with the drag actions, so the
+        // pick commits on release only when the pointer stayed put (a drag was navigation).
+        // "Stayed put" is judged on the total travel while the button was down, not just the
+        // net displacement: an orbit drag that happens to end where it started (a small
+        // correction, a circling orbit) has a tiny net displacement but a large travel, and
+        // committing the pick then would read the navigation gesture as a click on whatever
+        // sits under the cursor — silently clearing the selection and the orbit anchor
+        // mid-workflow, which throws every later orbit onto the camera's own target.
+        if (_pendingSelect is { } pending)
+        {
+            _pendingSelectTravel += MathF.Abs(state.MouseDX) + MathF.Abs(state.MouseDY);
+            if (!state.IsDown(pending.Button))
+            {
+                _pendingSelect = null;
+                var travel = MathF.Abs(state.MouseX - pending.X) + MathF.Abs(state.MouseY - pending.Y);
+                if (travel <= _selectionOptions.ClickThresholdPx &&
+                    _pendingSelectTravel <= _selectionOptions.ClickThresholdPx * 4f)
+                    CommitPick(selection, pending, viewportWidth, viewportHeight);
+            }
+        }
+        else if (_triggers.Contains(ViewportAction.Select))
+        {
+            _pendingSelect = (PendingButton(Input, ViewportAction.Select), state.MouseX, state.MouseY, state.Modifiers);
+            _pendingSelectTravel = 0f;
+        }
+
+        // Rubber-band area selection: starts when the action activates, commits on release.
+        bool areaActive = Input.IsActive(ViewportAction.SelectArea, state);
+        if (areaActive && !_areaSelecting)
+        {
+            _areaSelecting = true;
+            _areaStart = (state.MouseX, state.MouseY);
+        }
+        else if (!areaActive && _areaSelecting)
+        {
+            _areaSelecting = false;
+            var travel = MathF.Abs(state.MouseX - _areaStart.X) + MathF.Abs(state.MouseY - _areaStart.Y);
+            if (travel <= _selectionOptions.ClickThresholdPx)
+            {
+                // A Ctrl+click: the area action owns the button, so the click arrives here.
+                // Pick the one object under the cursor (triangle-precise) and toggle it —
+                // the sphere-overlap area test would grab every shape whose bounds cover
+                // the point.
+                var pick = ViewportPicker.Pick(Scene!, RayAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
+                if (pick is { } hit) selection.Toggle(hit.Node.Id);
+            }
+            else
+            {
+                var picks = ViewportPicker.PickArea(Scene!, Camera, _areaStart, (state.MouseX, state.MouseY), viewportWidth, viewportHeight, _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
+                var ids = picks.Select(p => p.Node.Id).Distinct().ToList();
+                if (ids.Count > 0)
+                {
+                    if ((state.Modifiers & ViewportModifiers.Control) != 0)
+                        foreach (var id in ids) selection.Add(id);
+                    else
+                        selection.Replace(ids);
+                }
+                else if ((state.Modifiers & ViewportModifiers.Control) == 0)
+                    selection.Clear();
+            }
+        }
+        else if (_areaSelecting && Debug is { } debug)
+        {
+            DrawAreaRectangle(debug, _areaStart, (state.MouseX, state.MouseY), viewportWidth, viewportHeight);
+        }
+
+        // Hover: only while no button is held (a drag is navigation, not pointing) and the
+        // pointer actually moved.
+        if (_selectionOptions.HoverEnabled && state.HeldButtons.Count == 0 &&
+            (state.MouseDX != 0 || state.MouseDY != 0 || _hovered is null && !_hoverChecked))
+        {
+            _hoverChecked = true;
+            var pick = ViewportPicker.Pick(Scene!, RayAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
+            SetHovered(pick?.Node);
+        }
+    }
+
+    /// <summary>The rubber-band rectangle as four overlay lines, unprojected to a plane at
+    /// the pivot's distance so it sits in the scene (the debug-draw feature draws it).</summary>
+    private void DrawAreaRectangle(DebugDraw debug, (float X, float Y) from, (float X, float Y) to,
+        int viewportWidth, int viewportHeight)
+    {
+        var eye = Camera.GetEyePosition();
+        var depth = MathF.Max(Camera.Distance, 1000f);
+        var color = _selectionOptions.AreaColor;
+
+        Vector3 Corner(float x, float y)
+        {
+            var ray = RayAt(x, y, viewportWidth, viewportHeight);
+            return eye + ray.Direction * depth;
+        }
+
+        var a = Corner(from.X, from.Y);
+        var b = Corner(to.X, from.Y);
+        var c = Corner(to.X, to.Y);
+        var d = Corner(from.X, to.Y);
+        debug.Line(a, b, color);
+        debug.Line(b, c, color);
+        debug.Line(c, d, color);
+        debug.Line(d, a, color);
+    }
+
+    private void CommitPick(SelectionSet selection,
+        (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers) pending,
+        int viewportWidth, int viewportHeight)
+    {
+        var pick = ViewportPicker.Pick(Scene!, RayAt(pending.X, pending.Y, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
+        if (pick is { } hit)
+        {
+            if ((pending.Modifiers & ViewportModifiers.Control) != 0) selection.Toggle(hit.Node.Id);
+            else selection.Replace([hit.Node.Id]);
+            // A teleport marker click is navigation, not just selection: hand the link to
+            // the host (which knows about cells) after the selection settles.
+            if (hit.Node.Tag is TeleportLink link) TeleportMarkerActivated?.Invoke(link);
+            // The selection becomes the orbit's anchor — but the camera does not move or
+            // turn here. Every orbit drag then revolves rigidly around the pick (the
+            // anchor persists across drags), so selecting is visually a no-op and the
+            // camera then revolves around what was picked.
+            _navigation.OrbitAnchor = SelectionPivot(selection);
+        }
+        else
+        {
+            if ((pending.Modifiers & ViewportModifiers.Control) == 0) selection.Clear();
+            // An empty click clears the selection and with it the anchor: orbiting falls
+            // back to the camera's own target.
+            _navigation.OrbitAnchor = null;
+        }
+    }
+
+    private Ray RayAt(float x, float y, int width, int height) =>
+        ViewportPicker.RayFromScreen(Camera, x, y, width, height);
+
+    private static ViewportMouseButton PendingButton(InputMap input, ViewportAction action)
+    {
+        foreach (var binding in input.Bindings(action))
+            if (binding.IsButton) return binding.Button;
+        return ViewportMouseButton.None;
+    }
+
+    private void SetHovered(SceneNode? node)
+    {
+        if (Selection is { } selection) selection.Hovered = node?.Id;
+        if (!ReferenceEquals(_hovered, node))
+        {
+            _hovered = node;
+            HoverChanged?.Invoke(node);
+        }
+    }
+
+    /// <summary>Renders the frame with the session's camera. Call after <see cref="Update"/>.</summary>
+    public void Render(int viewportWidth, int viewportHeight) =>
+        _renderer.Render(Camera, viewportWidth, viewportHeight);
+
+    // ---- swaps ----
+
+    /// <summary>Replaces the input map's bindings (rebind hotkeys at runtime).</summary>
+    public void ApplyInput(InputOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Input = options.Create();
+    }
+
+    /// <summary>Swaps the view options (re-tune the render settings — live). The session
+    /// applies a changed record on the next frame; record equality is the change test.
+    /// Configure with a <c>with</c> expression, e.g.
+    /// <c>ApplyView(o => o with { Shadows = false })</c>.</summary>
+    public void ApplyView(Func<ViewOptions, ViewOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        Options = configure(Options) ?? throw new ArgumentNullException(nameof(configure), "The configure function returned null.");
+    }
+
+    /// <summary>Sets the view options outright — the same record a later
+    /// <see cref="ApplyView(Func{ViewOptions, ViewOptions})"/> takes.</summary>
+    public void ApplyView(ViewOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Options = options;
+    }
+
+    /// <summary>Swaps the selection feature's options (re-tune colors, the pick filter,
+    /// hover — live). Fails when the feature is off.</summary>
+    public void ApplySelection(SelectionOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (Selection is null) throw new InvalidOperationException("The selection feature is off.");
+        _selectionOptions = options;
+        _pickFilter = options.IsSelectable;
+        Selection.ApplyOptions(options);
+    }
+
+    private void OnCommandError(Exception exception)
+    {
+        // A failing command must not kill the render loop; the host logs via the event.
+        CommandError?.Invoke(exception);
+    }
+
+    /// <summary>A posted command threw; called once per failure, on the GL thread.</summary>
+    public event Action<Exception>? CommandError;
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Selection?.RestoreAll();
+        if (Debug is { } debug) _renderer.Overlays.Remove(debug);
+        if (_ownsRenderer) _renderer.Dispose();
+    }
+}
