@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SkyRender\SkyRender.csproj" />
     <ProjectReference Include="..\..\src\SkyRender.Character\SkyRender.Character.csproj" />
+    <ProjectReference Include="..\..\src\SkyRender.Viewport\SkyRender.Viewport.csproj" />
     <ProjectReference Include="..\..\src\SkyRender.Wpf\SkyRender.Wpf.csproj" />
   </ItemGroup>
 
