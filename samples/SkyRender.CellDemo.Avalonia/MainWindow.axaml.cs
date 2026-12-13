@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Mutagen.Bethesda.Plugins;
 using SkyRender.CellDemo;
 
 namespace SkyRender.CellDemo.Avalonia;
@@ -163,6 +164,8 @@ public partial class MainWindow : Window
         ViewportHost.Children.Clear();
         var radius = int.TryParse((RadiusBox.SelectedItem as ComboBoxItem)?.Content?.ToString(), out var r)
             ? r : _options.StreamRadius;
+        var focus = _pendingFocus;
+        _pendingFocus = null;
         var viewport = new CellViewport(new CellViewport.Session
         {
             Game = _game,
@@ -173,9 +176,56 @@ public partial class MainWindow : Window
             Start = (cell, world),
             Stream = StreamBox.IsChecked == true && !cell.IsInterior,
             StreamRadius = radius,
+            Focus = focus,
         });
         viewport.Overlay += text => Overlay.Text = text;
+        viewport.TeleportActivated += NavigateToTeleport;
+        viewport.SessionReady += session => Dispatcher.UIThread.Post(() =>
+            KeybindGuide.Text = string.Join('\n', session.Keybinds().Select(r => $"{r.Action}: {r.Keys}")));
         ViewportHost.Children.Add(viewport);
+    }
+
+    private System.Numerics.Vector3? _pendingFocus;
+
+    /// <summary>Navigates to a teleport marker's source cell and frames its door. Runs on the
+    /// GL thread (the session raises the event there); the cell switch marshals to the UI
+    /// thread.</summary>
+    private void NavigateToTeleport(SkyRender.Viewport.Scene.TeleportLink link)
+    {
+        if (_game is null) return;
+        if (!TryFormKey(link.CellKey, out var cellKey))
+        {
+            _log.Info("Teleport link has no readable cell key: " + link.CellKey);
+            return;
+        }
+        var cell = _game.Cell(cellKey);
+        if (cell is null)
+        {
+            _log.Info("Teleport target cell not found: " + link.CellKey);
+            return;
+        }
+        var world = cell.IsInterior ? null : cell.World is { } w ? _game.World(w) : null;
+        _log.Info($"Teleport to {cell.Display}" + (world is { } we ? $" in {we.EditorId ?? we.Key.ToString()}" : ""));
+        Dispatcher.UIThread.Post(() =>
+        {
+            _pendingFocus = link.DoorPosition;
+            SelectCell(cell, world, force: true);
+        });
+    }
+
+    /// <summary>Parses a FormKey's <c>Plugin.esp:0xXXXXXX</c> text (what the teleport link
+    /// carries) back into a FormKey.</summary>
+    private static bool TryFormKey(string text, out FormKey key)
+    {
+        key = default;
+        var at = text.LastIndexOf(':');
+        if (at <= 0 || at + 1 >= text.Length) return false;
+        if (!ModKey.TryFromFileName(text[..at], out var mod)) return false;
+        var id = text[(at + 1)..].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? text[(at + 2)..] : text[(at + 1)..];
+        if (!uint.TryParse(id, System.Globalization.NumberStyles.HexNumber, null, out var raw)) return false;
+        key = new FormKey(mod, raw);
+        return true;
     }
 
     /// <summary>A cell by EditorID (interior or exterior), "World@X,Y", or worldspace + grid.</summary>

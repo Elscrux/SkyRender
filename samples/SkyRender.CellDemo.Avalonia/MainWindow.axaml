@@ -67,9 +67,18 @@
         </Border>
         <Panel Grid.Column="1">
             <Panel x:Name="ViewportHost" />
-            <TextBlock x:Name="Overlay" Margin="10,8" FontSize="12" FontFamily="Consolas"
-                       Foreground="#E8E8F0" IsHitTestVisible="False"
-                       Text="Opening game data…" />
+            <Border x:Name="OverlayHost" Margin="10,8" Padding="8,5" CornerRadius="4"
+                    Background="#B0101018" IsHitTestVisible="False"
+                    HorizontalAlignment="Left" VerticalAlignment="Top">
+                <TextBlock x:Name="Overlay" FontSize="12" FontFamily="Consolas" Foreground="#E8E8F0"
+                           Text="Opening game data…" />
+            </Border>
+            <Border x:Name="GuideHost" Margin="10,8" Padding="8,5" CornerRadius="4"
+                    Background="#B0101018" IsHitTestVisible="False"
+                    HorizontalAlignment="Right" VerticalAlignment="Top">
+                <TextBlock x:Name="KeybindGuide" FontSize="11" FontFamily="Consolas" Foreground="#C8C8D4"
+                           TextAlignment="Right" />
+            </Border>
         </Panel>
     </Grid>
 </Window>
