@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The high-level viewport API: a host-facing session (scene graph, camera controllers,
+       input map, view options, debug draw) over the unchanged GlRenderer. A facade, not a
+       rewrite: hosts that drive the renderer directly keep doing so, and every feature is
+       optional and configured through the builder. The raw input types (ViewportKey,
+       IViewportInputSink, ViewportInputState) live in the core, so a UI host forwards events
+       without depending on this project. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>SkyRender.Viewport</RootNamespace>
+    <AssemblyName>SkyRender.Viewport</AssemblyName>
+    <PackageId>SkyRender.Viewport</PackageId>
+    <Product>SkyRender.Viewport</Product>
+    <Description>High-level viewport session for SkyRender: scene graph, camera controllers, input map, view options and debug draw over the unchanged renderer.</Description>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SkyRender.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SkyRender\SkyRender.csproj" />
+  </ItemGroup>
+
+</Project>

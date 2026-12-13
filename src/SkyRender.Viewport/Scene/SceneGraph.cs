@@ -1,0 +1,261 @@
+using OpenTK.Mathematics;
+namespace SkyRender.Viewport.Scene;
+
+/// <summary>What kind of thing a scene node represents. The scene graph is a bookkeeping layer
+/// over the renderer's meshes, not a new renderer structure; the kind lets a host's tree or
+/// inspector group them.</summary>
+public enum NodeKind
+{
+    /// <summary>A placed reference that draws a model (one or more meshes).</summary>
+    Model,
+    Terrain,
+    Water,
+    Grass,
+    /// <summary>Distant LOD blocks.</summary>
+    Lod,
+    /// <summary>Editor markers (furniture markers, xMarkers, ...) once their phase lands.</summary>
+    Marker,
+    /// <summary>Anything else a host tracks.</summary>
+    Custom,
+}
+
+public enum NodeChangeKind
+{
+    Added,
+    Removed,
+    TransformChanged,
+    VisibilityChanged,
+    /// <summary>A trigger box's half extents changed (<see cref="SceneNode.SetBounds"/>).</summary>
+    BoundsChanged,
+}
+
+public sealed record NodeChangedEventArgs(SceneNode Node, NodeChangeKind Kind);
+
+/// <summary>A placed thing's placement in Skyrim world terms: the position (Z-up world units),
+/// the rotation (radians, the record's three angles) and the uniform scale. The scene node
+/// keeps the last placement set on it (<see cref="SceneNode.SetPlacement"/>) so an editor can
+/// read back what it last pushed and the gizmo can edit from it.</summary>
+public sealed record NodePlacement(System.Numerics.Vector3 Position, System.Numerics.Vector3 RotationRadians, float Scale);
+
+/// <summary>The link an incoming-teleport marker carries back to the door it leads from: the
+/// door's FormKey and label, the cell it stands in (its FormKey for navigation, its display
+/// text for UI) and the door's position in that cell (what a host frames the camera on). The
+/// cell walk sets it as the marker node's <see cref="SceneNode.Tag"/>; the session raises
+/// <see cref="Session.ViewportSession.TeleportMarkerActivated"/> when the marker is
+/// clicked.</summary>
+public sealed record TeleportLink(string DoorKey, string DoorLabel, string CellKey, string CellDisplay,
+    System.Numerics.Vector3 DoorPosition);
+
+/// <summary>One placed thing in the scene: a stable, host-assigned identity (a record's FormKey
+/// in the IDE, an index in a demo), a label for UI and logs, its transform and visibility
+/// (written through to the meshes it owns), its shapes, and a host payload. The graph is the
+/// one implementation in SkyRender so hosts don't reinvent instance tracking; the
+/// <see cref="Tag"/> and the change events are the extension points for hosts with special
+/// needs.</summary>
+public sealed class SceneNode
+{
+    private readonly List<SceneShape> _shapes = new();
+    private Matrix4 _transform = Matrix4.Identity;
+    private bool _visible = true;
+
+    internal SceneNode(ulong id, string label, NodeKind kind, object? tag)
+    {
+        Id = id;
+        Label = label;
+        Kind = kind;
+        Tag = tag;
+    }
+
+    /// <summary>Stable, host-assigned identity.</summary>
+    public ulong Id { get; }
+    /// <summary>Editor ID or base label, for UI and logs.</summary>
+    public string Label { get; }
+    public NodeKind Kind { get; }
+    /// <summary>Host payload (a Mutagen record, a view-model object, ...). Never read by the renderer.</summary>
+    public object? Tag { get; set; }
+
+    /// <summary>Whether picking and hover may return this node. The selection feature's
+    /// kind filter (<see cref="Selection.SelectionOptions.SelectableKinds"/>) applies on
+    /// top; a host sets this false for individual nodes it never wants picked.</summary>
+    public bool Selectable { get; set; } = true;
+
+    /// <summary>Writes through to every owned mesh's <see cref="GlMesh.ModelTransform"/>.</summary>
+    public Matrix4 Transform
+    {
+        get => _transform;
+        set
+        {
+            if (_transform == value) return;
+            _transform = value;
+            foreach (var shape in _shapes) shape.Mesh.ModelTransform = value;
+            Changed?.Invoke(this, new NodeChangedEventArgs(this, NodeChangeKind.TransformChanged));
+        }
+    }
+
+    /// <summary>The last placement set on this node, or null before the first
+    /// <see cref="SetPlacement"/>. The gizmo edits from it and a host reads back what it last
+    /// pushed; the transform write-through below is the mesh-space view of the same thing.</summary>
+    public NodePlacement? Placement { get; private set; }
+
+    private Matrix4? _modelRoot;
+
+    /// <summary>Sets the node's placement (Skyrim world position, rotation in radians, uniform
+    /// scale) and writes the mesh-space transform through to every owned mesh — the two-way
+    /// edit point: a host pushes record changes here, and the
+    /// <see cref="NodeChangeKind.TransformChanged"/> event (fired by the transform write)
+    /// carries them back out for the host to sync into records. <paramref name="modelRoot"/>
+    /// is the model's root-node transform to undo (a placed reference does not take it); give
+    /// it on the first call and later edits reuse the stored one.</summary>
+    public void SetPlacement(NodePlacement placement, Matrix4? modelRoot = null)
+    {
+        if (modelRoot is { } root) _modelRoot = root;
+        Placement = placement;
+        Transform = SkyRender.World.ReferencePlacement.ModelTransform(
+            placement.Position, placement.RotationRadians, placement.Scale, _modelRoot);
+    }
+
+    /// <summary>The node's trigger-box half extents in Z-up world axes (the XPRM primitive's
+    /// bounds), or null for nodes without an editable box. The gizmo's face handles edit
+    /// from it; a host reads it back to sync the record's bounds.</summary>
+    public System.Numerics.Vector3? Bounds { get; private set; }
+
+    /// <summary>Sets the node's trigger-box half extents (Z-up world axes) and fires
+    /// <see cref="NodeChangeKind.BoundsChanged"/> — the two-way edit point for bounds: a host
+    /// pushes record changes here, the event carries them back out. The visual rebuild is the
+    /// host's (its box meshes are its own); the session's face handles read the new extents
+    /// on the next frame.</summary>
+    public void SetBounds(System.Numerics.Vector3 halfExtents)
+    {
+        Bounds = halfExtents;
+        Changed?.Invoke(this, new NodeChangedEventArgs(this, NodeChangeKind.BoundsChanged));
+    }
+
+    /// <summary>Writes through to every owned mesh's <see cref="GlMesh.IsHiddenByHost"/>.</summary>
+    public bool Visible
+    {
+        get => _visible;
+        set
+        {
+            if (_visible == value) return;
+            _visible = value;
+            foreach (var shape in _shapes) shape.Mesh.IsHiddenByHost = !value;
+            Changed?.Invoke(this, new NodeChangedEventArgs(this, NodeChangeKind.VisibilityChanged));
+        }
+    }
+
+    /// <summary>The meshes this node draws, one per shape (a reference can draw several).
+    /// Partition slots stay on the mesh for hosts that want subshape granularity.</summary>
+    public IReadOnlyList<SceneShape> Shapes => _shapes;
+
+    /// <summary>Raised on the thread that made the change (the GL thread for session-driven
+    /// changes); the host marshals to its UI thread.</summary>
+    public event Action<SceneNode, NodeChangedEventArgs>? Changed;
+
+    /// <summary>Stops reporting changes (the node left the graph); a host that kept the node
+    /// must not keep firing into the graph.</summary>
+    internal void Detach() => Changed = null;
+
+    /// <summary>Attaches a mesh this node draws, with its subshape label (the model's shape
+    /// name) when known. The installer calls this as it creates the meshes. Returns the
+    /// shape so the caller can set <see cref="SceneShape.Pickable"/>.</summary>
+    public SceneShape AddShape(GlMesh mesh, string? label)
+    {
+        // The installer may have set the model's transform already; the node's identity
+        // transform must not clobber it.
+        mesh.ModelTransform ??= _transform;
+        mesh.IsHiddenByHost = !_visible;
+        var shape = new SceneShape(mesh, label);
+        _shapes.Add(shape);
+        return shape;
+    }
+
+    internal void RemoveShapes(GlRenderer renderer)
+    {
+        foreach (var shape in _shapes) renderer.RemoveMesh(shape.Mesh);
+        _shapes.Clear();
+    }
+}
+
+/// <summary>One mesh a node draws, with its subshape label (the model's shape name) when known.
+/// <see cref="Pickable"/> marks shapes the selection feature must ignore (an effect-shader
+/// mist next to the model's EditorMarker pick handle, say) while the shape keeps rendering.</summary>
+public sealed class SceneShape
+{
+    internal SceneShape(GlMesh mesh, string? label)
+    {
+        Mesh = mesh;
+        Label = label;
+    }
+
+    public GlMesh Mesh { get; }
+    public string? Label { get; }
+
+    /// <summary>Whether picking and hover may hit this shape. False for shapes that render
+    /// but must not disturb selection — the installer sets this on a model's effect-shader
+    /// shapes when the model carries an EditorMarker pick handle. The selection highlight
+    /// applies only to pickable shapes, so selecting via the marker doesn't outline the mist.</summary>
+    public bool Pickable { get; set; } = true;
+}
+
+/// <summary>Tracks the placed things in the scene and maps them to the meshes they draw. The
+/// session's scene-graph feature owns one; hosts add, move, hide and remove nodes, and the
+/// graph applies the existing renderer primitives (<see cref="GlMesh.ModelTransform"/>,
+/// <see cref="GlMesh.IsHiddenByHost"/>, <see cref="GlRenderer.RemoveMesh"/>) — no new renderer
+/// capability needed.</summary>
+public sealed class SceneGraph
+{
+    private readonly Dictionary<ulong, SceneNode> _nodes = new();
+    private readonly GlRenderer _renderer;
+
+    internal SceneGraph(GlRenderer renderer) => _renderer = renderer;
+
+    public IEnumerable<SceneNode> Nodes => _nodes.Values;
+    public int Count => _nodes.Count;
+    public SceneNode? Find(ulong id) => _nodes.TryGetValue(id, out var node) ? node : null;
+
+    /// <summary>Adds a node. The id must be free; the node starts with no shapes — the host
+    /// (or the scene installer) attaches the meshes it creates for it.</summary>
+    public SceneNode AddNode(ulong id, string label, NodeKind kind = NodeKind.Model, object? tag = null)
+    {
+        if (_nodes.ContainsKey(id)) throw new ArgumentException($"Scene node {id} ('{label}') already exists.");
+        var node = new SceneNode(id, label, kind, tag);
+        node.Changed += (_, args) => NodeChanged?.Invoke(args);
+        _nodes[id] = node;
+        NodeChanged?.Invoke(new NodeChangedEventArgs(node, NodeChangeKind.Added));
+        return node;
+    }
+
+    /// <summary>Removes a node and its meshes from the renderer. False when the id is unknown.</summary>
+    public bool RemoveNode(ulong id)
+    {
+        if (!_nodes.Remove(id, out var node)) return false;
+        node.RemoveShapes(_renderer);
+        node.Detach();
+        NodeChanged?.Invoke(new NodeChangedEventArgs(node, NodeChangeKind.Removed));
+        return true;
+    }
+
+    /// <summary>Puts a previously removed node back (an undo of a delete). The caller must
+    /// have re-attached the node's meshes to the renderer and the node first — the meshes
+    /// survive a remove, only the graph entry and the shape list go. Fires Added, so a host
+    /// syncs the record's return like a fresh install.</summary>
+    public void RestoreNode(SceneNode node)
+    {
+        _nodes[node.Id] = node;
+        NodeChanged?.Invoke(new NodeChangedEventArgs(node, NodeChangeKind.Added));
+    }
+
+    /// <summary>Removes every node and its meshes.</summary>
+    public void Clear()
+    {
+        foreach (var node in _nodes.Values)
+        {
+            node.RemoveShapes(_renderer);
+            node.Detach();
+        }
+        _nodes.Clear();
+    }
+
+    /// <summary>Raised for adds, removes, transform and visibility changes.</summary>
+    public event Action<NodeChangedEventArgs>? NodeChanged;
+}
