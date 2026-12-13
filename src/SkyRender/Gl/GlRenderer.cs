@@ -548,21 +548,34 @@ public class GlRenderer : IDisposable
     /// <summary>GL state saved by a Begin*Pass call and restored by the matching End*Pass.</summary>
     public readonly struct OverlayPassState
     {
-        internal OverlayPassState(bool depthWasEnabled, bool cullWasEnabled)
+        internal OverlayPassState(bool depthWasEnabled, bool cullWasEnabled, bool depthMaskWasEnabled)
         {
             DepthWasEnabled = depthWasEnabled;
             CullWasEnabled = cullWasEnabled;
+            DepthMaskWasEnabled = depthMaskWasEnabled;
         }
         internal bool DepthWasEnabled { get; }
         internal bool CullWasEnabled { get; }
+        internal bool DepthMaskWasEnabled { get; }
     }
 
+    /// <summary>Whether a surface pass is open (between <see cref="BeginOverlaySurfacePass"/>
+    /// and <see cref="EndOverlaySurfacePass"/>). The triangle draws depth-test their solids
+    /// against each other only inside a pass — standalone callers keep the old always-on-top
+    /// behaviour against the scene's own depth buffer.</summary>
+    private bool _inOverlaySurfacePass;
+
     /// <summary>
-    /// Starts a surface pass: debug shader, lit (<c>u_shaded=1</c>), opaque, depth test off,
-    /// back-face culling on, so everything drawn reads as always-on-top. Returns false (and
-    /// draws nothing) before <see cref="Initialize"/>.
+    /// Starts a surface pass: debug shader, lit (<c>u_shaded=1</c>), opaque, back-face culling
+    /// on. With <paramref name="clearDepth"/> (the gizmo path) the depth buffer is cleared and
+    /// the depth test left on: the pass's solids occlude each other — a gizmo's tubes and cones
+    /// read as one solid arrow instead of later draws painting over earlier ones regardless of
+    /// depth — while still drawing over the scene. Without it (the default) the depth test is
+    /// off and everything reads as always-on-top, which overlays that depth-test against the
+    /// scene's own depth buffer (the translucent tint) rely on.
+    /// Returns false (and draws nothing) before <see cref="Initialize"/>.
     /// </summary>
-    public bool BeginOverlaySurfacePass(in OverlayContext ctx, out OverlayPassState state)
+    public bool BeginOverlaySurfacePass(in OverlayContext ctx, out OverlayPassState state, bool clearDepth = false)
     {
         state = default;
         if (_debugShader == null) return false;
@@ -580,10 +593,23 @@ public class GlRenderer : IDisposable
         BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
-        state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), GL.IsEnabled(EnableCap.CullFace));
-        GL.Disable(EnableCap.DepthTest);
+        bool depthMaskWasEnabled = GL.GetBoolean(GetPName.DepthWritemask);
+        state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), GL.IsEnabled(EnableCap.CullFace), depthMaskWasEnabled);
+        if (clearDepth)
+        {
+            // A cleared depth buffer: the pass's solids order among themselves but never
+            // against the scene, so gizmos and markers stay visible through geometry.
+            GL.Clear(ClearBufferMask.DepthBufferBit);
+            GL.Enable(EnableCap.DepthTest);
+            GL.DepthMask(true);
+        }
+        else
+        {
+            GL.Disable(EnableCap.DepthTest);
+        }
         GL.Enable(EnableCap.CullFace);
         GL.CullFace(CullFaceMode.Back);
+        _inOverlaySurfacePass = true;
         return true;
     }
 
@@ -591,7 +617,10 @@ public class GlRenderer : IDisposable
     public void EndOverlaySurfacePass(in OverlayPassState state)
     {
         if (state.DepthWasEnabled) GL.Enable(EnableCap.DepthTest);
+        else GL.Disable(EnableCap.DepthTest);
         if (!state.CullWasEnabled) GL.Disable(EnableCap.CullFace);
+        GL.DepthMask(state.DepthMaskWasEnabled);
+        _inOverlaySurfacePass = false;
         BindVao(0);
     }
 
@@ -609,6 +638,78 @@ public class GlRenderer : IDisposable
         GL.DrawArrays(PrimitiveType.Triangles, 0, floats / 6);
     }
     private float[]? _overlaySolidScratch;
+
+    /// <summary>Draws a 6-float triangle list as an unlit, translucent, double-sided fill on
+    /// top of the scene: depth test off, back-face cull off (a gizmo's plane handle reads
+    /// from both sides), alpha blended. Saves and restores the GL state it touches. Valid
+    /// inside <see cref="IRenderOverlay.Draw"/>; sets up the debug shader itself, so it needs
+    /// no surrounding pass.</summary>
+    public void DrawOverlayFlatTriangles(List<float> triangles, Vector3 color, float alpha)
+        => DrawOverlayTriangles(triangles, color, alpha, shaded: false);
+
+    /// <summary>As <see cref="DrawOverlayFlatTriangles"/>, but lit by the debug shader's
+    /// fake-sun shading (normals required) — a gizmo's tubes and cones read as 3D.</summary>
+    public void DrawOverlayShadedTriangles(List<float> triangles, Vector3 color, float alpha)
+        => DrawOverlayTriangles(triangles, color, alpha, shaded: true);
+
+    private void DrawOverlayTriangles(List<float> triangles, Vector3 color, float alpha, bool shaded)
+    {
+        if (triangles.Count == 0 || _debugShader == null) return;
+
+        // Bind the debug VAO/VBO BEFORE the upload: UploadScaledPosNormal writes through
+        // whatever ARRAY_BUFFER is bound, and this entry is standalone (no surrounding
+        // pass binds first) — uploading first would land the data in the last mesh's VBO
+        // (often the shared geometry pool's), shrinking it under the pooled meshes' index
+        // offsets and faulting the next pooled draw.
+        BindVao(_debugVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
+        int floats = UploadScaledPosNormal(triangles, ref _overlayFlatScratch);
+        if (floats == 0) return;
+
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest);
+        bool cullWas = GL.IsEnabled(EnableCap.CullFace);
+        bool blendWas = GL.IsEnabled(EnableCap.Blend);
+        bool depthMaskWas = GL.GetBoolean(GetPName.DepthWritemask);
+        if (_inOverlaySurfacePass)
+        {
+            // Inside a surface pass the depth buffer was cleared and holds only this
+            // pass's solids: keep the depth test on so the solids occlude each other (a
+            // tube in front of a cone hides it) while everything still draws over the
+            // scene. A translucent fill tests but never writes depth, so it hides behind
+            // the solids without blocking what draws after it.
+            GL.Enable(EnableCap.DepthTest);
+            GL.DepthMask(alpha >= 0.999f);
+        }
+        else
+        {
+            GL.Disable(EnableCap.DepthTest);
+        }
+        // Opaque geometry culls its back faces: with the depth test off, a tube's far wall
+        // would otherwise draw over its near wall and the solid reads as see-through. A
+        // translucent fill stays double-sided so a plane handle reads from both directions.
+        if (alpha >= 0.999f)
+        {
+            GL.Enable(EnableCap.CullFace);
+            GL.CullFace(CullFaceMode.Back);
+        }
+        else
+        {
+            GL.Disable(EnableCap.CullFace);
+        }
+        GL.Enable(EnableCap.Blend);
+        GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        _debugShader.Use();
+        _debugShader.SetFloat("u_shaded", shaded ? 1f : 0f);
+        _debugShader.SetFloat("u_alpha", alpha);
+        _debugShader.SetVector3("u_color", color.X, color.Y, color.Z);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, floats / 6);
+        if (!blendWas) GL.Disable(EnableCap.Blend);
+        if (cullWas) GL.Enable(EnableCap.CullFace);
+        if (depthWas) GL.Enable(EnableCap.DepthTest);
+        GL.DepthMask(depthMaskWas);
+        BindVao(0);
+    }
+    private float[]? _overlayFlatScratch;
 
     /// <summary>Draws a 6-float triangle list as a lit, translucent, depth-tested tint, so it shades
     /// only the visible surface. Surface pass only; this draw alone re-enables the depth test with a
@@ -884,12 +985,13 @@ public class GlRenderer : IDisposable
         BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
-        state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), cullWasEnabled: false);
+        state = new OverlayPassState(GL.IsEnabled(EnableCap.DepthTest), cullWasEnabled: false,
+            depthMaskWasEnabled: GL.GetBoolean(GetPName.DepthWritemask));
         GL.Disable(EnableCap.DepthTest);
 
-        // Two verts per line, 6 floats per vert (pos + unused normal); the quad fallback needs
-        // six verts (two triangles) per segment.
-        _lineScratch = new float[_wideLinesSupported ? 12 : 36];
+        // Six verts (two triangles) per segment: every width above 1 px goes through the quad
+        // expansion (core-profile drivers clamp wide GL lines to 1 px), so size for that.
+        _lineScratch = new float[36];
         return true;
     }
 
@@ -924,7 +1026,11 @@ public class GlRenderer : IDisposable
         BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
-        if (!_wideLinesSupported)
+        // Wide GL lines are not trustworthy: a core-profile driver may accept glLineWidth > 1
+        // without error yet still clamp the draw to 1 px (the spec only guarantees 1.0), which
+        // left the gizmo's shafts and circles hairline-thin on such drivers. Any requested
+        // width above 1 px goes through the CPU quad expansion, which is exact everywhere.
+        if (widthPixels > 1f)
         {
             var viewProj = ctx.View * ctx.Projection;
             DrawOverlayLinesAsQuads(lines, buf, widthPixels, ref viewProj, ctx.ViewportWidth, ctx.ViewportHeight);
@@ -1467,10 +1573,10 @@ public class GlRenderer : IDisposable
         GL.LineWidth(2.0f);
         _wideLinesSupported = GL.GetError() != ErrorCode.InvalidValue;
         GL.LineWidth(1.0f);
-        // DrawOverlayLines' scratch buffer: sized for the wide-line path (2 verts) or the
-        // quad fallback (6 verts per segment). Allocated here rather than only in
+        // DrawOverlayLines' scratch buffer: sized for the quad expansion (6 verts per segment),
+        // which every width above 1 px now takes. Allocated here rather than only in
         // BeginOverlayLinePass, which overlay implementors need not call.
-        _lineScratch = new float[_wideLinesSupported ? 12 : 36];
+        _lineScratch = new float[36];
 
         // Vertex-colour VAO: position(3) + normal(3) + color(3) = 9 floats per vertex.
         // The normal is carried for layout parity with the debug VAO/emit path even
@@ -1679,6 +1785,17 @@ public class GlRenderer : IDisposable
     /// an editor's "show disabled references" mode turns them on without a reload.</summary>
     public bool ShowDisabledRefs { get; set; }
 
+    /// <summary>Draws the water surfaces (<see cref="GlMesh.IsWater"/> — the cell's water
+    /// quads and the LOD water). Default true: the game-accurate view. While off the water
+    /// meshes stay registered (and pickable, so an editor can still select a water node);
+    /// this toggle only decides whether they render.</summary>
+    public bool ShowWater { get; set; } = true;
+
+    /// <summary>Light the scene (ambient, directional, point lights, environment maps).
+    /// Default true. Off renders every mesh fullbright — the finished albedo with no light
+    /// shading — so an editor can read the geometry without the lighting.</summary>
+    public bool EnableLighting { get; set; } = true;
+
     // ---- MDI batching state ----
     private GlShaderProgram? _shaderMdi;
     private int _mdiMatrixBuffer = -1;
@@ -1835,7 +1952,7 @@ public class GlRenderer : IDisposable
         // ambient-occlusion depth prepass provides it, so run that prepass for water too.
         bool waterDepth = false;
         foreach (var m in _meshes)
-            if (m.IsWater && m.WaterSceneDepth && m.ShouldRender) { waterDepth = true; break; }
+            if (m.IsWater && m.WaterSceneDepth && ShowWater && m.ShouldRender) { waterDepth = true; break; }
         bool pointShadows = false;
         for (int i = 0; i < Math.Min(PointLights.Count, MaxPointLights); i++)
             if (PointLights[i].CastsShadow) { pointShadows = true; break; }
@@ -1937,6 +2054,7 @@ public class GlRenderer : IDisposable
             shader.SetVector4("u_fogParam", fog.Near / range, 1f / range, fog.Power, fog.Max);
         }
         shader.SetBool("u_enableShadows", EnableShadows);
+        shader.SetBool("u_unlit", !EnableLighting);
         shader.SetBool("u_softenShadowEdges", SoftenShadowEdges);
         shader.SetFloat("u_shadowPcfRadius", ShadowPcfRadius);
         shader.SetBool("u_enableAO", EnableAmbientOcclusion);
@@ -4298,6 +4416,7 @@ public class GlRenderer : IDisposable
             // Initially disabled references render only while their toggle is on too.
             if (mesh.IsEditorMarker && !ShowEditorMarkers) continue;
             if (mesh.IsInitiallyDisabled && !ShowDisabledRefs) continue;
+            if (mesh.IsWater && !ShowWater) continue;
             if (!mesh.ShouldRender) continue;
             if (cull && !IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
             _visibleMain.Add(mesh);

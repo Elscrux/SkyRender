@@ -534,6 +534,9 @@ uniform vec3 u_cameraPos;
 // Transparent-background renders (GlRenderer.TransparentBackground): shapes drawn without
 // blending write alpha 1, so the framebuffer's alpha is coverage and not the texture's alpha.
 uniform bool u_opaqueAlpha;
+// Unlit (GlRenderer.EnableLighting off, the editor's "toggle lighting"): the finished albedo
+// with no light shading — geometry reads clearly while editing.
+uniform bool u_unlit;
 
 // Photoshop-style overlay blend (matches NifSkope / Bethesda engine)
 float overlayBlend(float b, float l)
@@ -1151,6 +1154,12 @@ void main()
             FragColor = vec4(vec3(projMix), 1.0);
             return;
         }
+    }
+
+    // Unlit: the finished albedo, no light shading (the editor's "toggle lighting").
+    if (u_unlit) {
+        FragColor = vec4(baseColor.rgb, u_opaqueAlpha ? 1.0 : baseColor.a);
+        return;
     }
 
     // --- 3. DYNAMIC LIGHTING ---
