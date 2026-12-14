@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using SkyRender.Viewport.Input;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 using SkyRender.Viewport.Session;
@@ -371,6 +372,45 @@ public sealed class ViewportEditorApi
     // ---- view ----
 
     public void ApplyViewOptions(ViewOptions options) => _session.Post(_ => _session.ApplyView(options));
+
+    // ---- input ----
+
+    /// <summary>Replaces an action's bindings with one binding (the host's rebind UI).
+    /// Applied on the next frame like every command; <see cref="GetBindings"/> reads the
+    /// last applied state.</summary>
+    public void Rebind(ViewportAction action, ViewportBinding binding) =>
+        _session.Post(_ =>
+        {
+            _session.Input.Clear(action);
+            if (binding.IsKey) _session.Input.Bind(action, binding.Key, binding.Modifiers);
+            else if (binding.IsButton) _session.Input.Bind(action, binding.Button, binding.Modifiers);
+        });
+
+    /// <summary>Removes every binding of an action (the host leaves it unbound).</summary>
+    public void Unbind(ViewportAction action) => _session.Post(_ => _session.Input.Clear(action));
+
+    /// <summary>A snapshot of every bound action's bindings, for the host's keybind UI.
+    /// Reads the last applied state (a just-queued <see cref="Rebind"/> lands on the next
+    /// frame).</summary>
+    public IReadOnlyDictionary<ViewportAction, IReadOnlyList<ViewportBinding>> GetBindings()
+    {
+        var snapshot = new Dictionary<ViewportAction, IReadOnlyList<ViewportBinding>>();
+        foreach (ViewportAction action in Enum.GetValues<ViewportAction>())
+        {
+            if (action == ViewportAction.None) continue;
+            var bindings = _session.Input.Bindings(action);
+            if (bindings.Count > 0) snapshot[action] = bindings;
+        }
+        return snapshot;
+    }
+
+    /// <summary>Writes the current bindings as text (the <see cref="InputMap.SaveBindings"/>
+    /// format) — the host persists its users' rebinds with this.</summary>
+    public void SaveBindings(Stream target) => _session.Post(_ => _session.Input.SaveBindings(target));
+
+    /// <summary>Replaces the bindings with the ones read from <paramref name="source"/>
+    /// (the <see cref="InputMap.LoadBindings"/> format; unknown entries are skipped).</summary>
+    public void LoadBindings(Stream source) => _session.Post(_ => _session.Input.LoadBindings(source));
 
     // ---- events (viewport -> host, marshalled to the host thread) ----
 

@@ -1,3 +1,4 @@
+using System.IO;
 using FluentAssertions;
 using OpenTK.Mathematics;
 using SkyRender.Viewport;
@@ -442,5 +443,55 @@ public class ViewportHostApiTests
         events.Should().BeGreaterThan(0, "the event fired");
         hops.Should().HaveCount(events, "every event hopped through the dispatcher");
         session.Dispose();
+    }
+
+    // ---- input ----
+
+    [Fact]
+    public void Host_Rebind_ReplacesTheActionsBindings()
+    {
+        using var session = NewSession(out _, out _);
+        session.Host.Rebind(ViewportAction.Reframe,
+            new ViewportBinding(ViewportKey.K, ViewportMouseButton.None, ViewportModifiers.None));
+        Drain(session);
+
+        session.Host.GetBindings()[ViewportAction.Reframe].Should().ContainSingle()
+            .Which.Key.Should().Be(ViewportKey.K);
+        session.Input.Bindings(ViewportAction.Reframe).Should().NotContain(b => b.Key == ViewportKey.Home);
+
+        var state = new ViewportInputState();
+        state.KeyDown(ViewportKey.K);
+        session.Input.WasTriggered(ViewportAction.Reframe, state).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Host_Unbind_ClearsTheAction()
+    {
+        using var session = NewSession(out _, out _);
+        session.Host.Unbind(ViewportAction.Reframe);
+        Drain(session);
+
+        session.Host.GetBindings().Should().NotContainKey(ViewportAction.Reframe);
+        session.Input.Bindings(ViewportAction.Reframe).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Host_SaveAndLoadBindings_RoundTrips()
+    {
+        using var session = NewSession(out _, out _);
+        session.Host.Rebind(ViewportAction.Reframe,
+            new ViewportBinding(ViewportKey.K, ViewportMouseButton.None, ViewportModifiers.None));
+        Drain(session);
+        using var file = new MemoryStream();
+        session.Host.SaveBindings(file);
+        Drain(session, frames: 2);   // the save is a queued command too
+
+        using var other = NewSession(out _, out _);
+        file.Position = 0;
+        other.Host.LoadBindings(file);
+        Drain(other);
+
+        other.Input.Bindings(ViewportAction.Reframe).Should().ContainSingle()
+            .Which.Key.Should().Be(ViewportKey.K);
     }
 }

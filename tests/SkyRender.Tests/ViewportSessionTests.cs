@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Text;
 using FluentAssertions;
 using OpenTK.Mathematics;
 using SkyRender.Viewport;
@@ -369,5 +371,63 @@ public class ViewportSessionTests
 
         session.ApplyView(new ViewOptions());
         session.Options.Bloom.Should().BeTrue();
+    }
+
+    // ---- binding persistence ----
+
+    [Fact]
+    public void InputMap_SaveAndLoadBindings_RoundTrips()
+    {
+        var map = InputMap.Defaults();
+        using var file = new MemoryStream();
+        map.SaveBindings(file);
+
+        var reloaded = InputMap.Defaults();
+        reloaded.Bind(ViewportAction.Reframe, ViewportKey.K);   // a change the file must overwrite
+        file.Position = 0;
+        reloaded.LoadBindings(file);
+
+        foreach (ViewportAction action in Enum.GetValues<ViewportAction>())
+        {
+            if (action == ViewportAction.None) continue;
+            reloaded.Bindings(action).Should().Equal(map.Bindings(action),
+                $"the file carries {action}'s bindings exactly");
+        }
+    }
+
+    [Fact]
+    public void InputMap_LoadBindings_SkipsUnknownEntries()
+    {
+        var map = new InputMap();
+        var text = "Reframe=K\nNotAnAction=K\nReframe=NotAKey\nToggleWater=J+Ctrl\n";
+        using var file = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        map.LoadBindings(file);
+
+        map.Bindings(ViewportAction.Reframe).Should().ContainSingle()
+            .Which.Key.Should().Be(ViewportKey.K);
+        map.Bindings(ViewportAction.ToggleWater).Should().ContainSingle()
+            .Which.Modifiers.Should().Be(ViewportModifiers.Control);
+    }
+
+    [Fact]
+    public void InputMap_LoadBindings_RebindsAnAction()
+    {
+        // A file that rebinds Reframe to K replaces the Home binding: LoadBindings starts
+        // from an empty map, so the file is the whole truth.
+        var map = InputMap.Defaults();
+        using var file = new MemoryStream(Encoding.UTF8.GetBytes("Reframe=K\n"));
+
+        map.LoadBindings(file);
+
+        map.Bindings(ViewportAction.Reframe).Should().ContainSingle()
+            .Which.Key.Should().Be(ViewportKey.K);
+        var state = new ViewportInputState();
+        state.KeyDown(ViewportKey.K);
+        map.WasTriggered(ViewportAction.Reframe, state).Should().BeTrue();
+        state.KeyUp(ViewportKey.K);
+        state.EndFrame();
+        state.KeyDown(ViewportKey.Home);
+        map.WasTriggered(ViewportAction.Reframe, state).Should().BeFalse();
     }
 }

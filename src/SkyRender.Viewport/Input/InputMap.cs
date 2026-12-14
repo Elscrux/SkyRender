@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.IO;
 using SkyRender.Viewport.Session;
 namespace SkyRender.Viewport.Input;
 
@@ -38,6 +39,76 @@ public sealed class InputMap
 
     public IReadOnlyList<ViewportBinding> Bindings(ViewportAction action) =>
         _bindings.TryGetValue(action, out var list) ? list : [];
+
+    /// <summary>Writes every binding to <paramref name="target"/> as text, one per line:
+    /// <c>Action=Key+Ctrl+Shift</c> for keys, <c>Action=Button:Left+Ctrl</c> for mouse
+    /// buttons (the enum names, so a file round-trips). A host persists its users' rebinds
+    /// with this and restores them with <see cref="LoadBindings"/>.</summary>
+    public void SaveBindings(Stream target)
+    {
+        using var writer = new StreamWriter(target, leaveOpen: true);
+        foreach (var (action, bindings) in _bindings.OrderBy(kv => kv.Key))
+            foreach (var binding in bindings)
+                writer.WriteLine($"{action}={Serialize(binding)}");
+    }
+
+    /// <summary>Replaces this map's bindings with the ones read from <paramref name="source"/>
+    /// (the <see cref="SaveBindings"/> format). Unknown actions, keys, buttons or modifiers
+    /// are skipped, so a file from an older or newer version loads what it can.</summary>
+    public void LoadBindings(Stream source)
+    {
+        _bindings.Clear();
+        foreach (var line in ReadLines(source))
+        {
+            var at = line.IndexOf('=');
+            if (at <= 0) continue;
+            if (!Enum.TryParse(line[..at].Trim(), ignoreCase: true, out ViewportAction action)
+                || action == ViewportAction.None) continue;
+            if (ParseBinding(line[(at + 1)..].Trim()) is not { } binding) continue;
+            if (binding.IsKey) Bind(action, binding.Key, binding.Modifiers);
+            else Bind(action, binding.Button, binding.Modifiers);
+        }
+    }
+
+    private static string Serialize(ViewportBinding binding)
+    {
+        var text = binding.IsKey ? binding.Key.ToString() : $"Button:{binding.Button}";
+        if (binding.Modifiers.HasFlag(ViewportModifiers.Control)) text += "+Ctrl";
+        if (binding.Modifiers.HasFlag(ViewportModifiers.Shift)) text += "+Shift";
+        if (binding.Modifiers.HasFlag(ViewportModifiers.Alt)) text += "+Alt";
+        return text;
+    }
+
+    private static ViewportBinding? ParseBinding(string text)
+    {
+        var parts = text.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return null;
+        var modifiers = ViewportModifiers.None;
+        for (int i = 1; i < parts.Length; i++)
+            modifiers |= parts[i] switch
+            {
+                "Ctrl" or "Control" => ViewportModifiers.Control,
+                "Shift" => ViewportModifiers.Shift,
+                "Alt" => ViewportModifiers.Alt,
+                _ => ViewportModifiers.None,
+            };
+        var head = parts[0];
+        if (head.StartsWith("Button:", StringComparison.OrdinalIgnoreCase))
+        {
+            return Enum.TryParse(head["Button:".Length..], ignoreCase: true, out ViewportMouseButton button)
+                && button != ViewportMouseButton.None
+                ? new ViewportBinding(ViewportKey.None, button, modifiers) : null;
+        }
+        return Enum.TryParse(head, ignoreCase: true, out ViewportKey key) && key != ViewportKey.None
+            ? new ViewportBinding(key, ViewportMouseButton.None, modifiers) : null;
+    }
+
+    private static IEnumerable<string> ReadLines(Stream source)
+    {
+        using var reader = new StreamReader(source, leaveOpen: true);
+        while (reader.ReadLine() is { } line)
+            if (line.Trim().Length > 0) yield return line.Trim();
+    }
 
     /// <summary>True while any binding for the action wins its input: the binding's key or
     /// button is held, all of its modifiers are held, and no competing binding for the same
