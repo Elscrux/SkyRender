@@ -193,6 +193,10 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     {
         public required GizmoPart Part;
         public required Vector3 Pivot;
+        /// <summary>The gizmo's orientation frame at grab time (the object's rotation for
+        /// scale and rotate, identity for translate); the drag maths measure along the
+        /// framed axes.</summary>
+        public required Matrix4 Frame;
         public Vector3 StartAxisPoint;      // axis translate / axis bounds-scale
         public float StartAxisT;            // axis bounds-scale (distance along the axis)
         public Vector3 StartPlaneHit;       // plane translate
@@ -205,6 +209,9 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         /// <summary>The selected nodes' bounds at grab time (scale mode: the centre scales
         /// them all, an axis scales its own dimension).</summary>
         public List<(SceneNode Node, System.Numerics.Vector3 Bounds)> BoundStarts = [];
+
+        /// <summary>The grabbed axis's direction in mesh space, in the drag's frame.</summary>
+        public Vector3 Axis(GizmoAxis axis) => TransformGizmo.AxisDirection(axis, Frame);
     }
 
     /// <summary>An in-progress bounds drag: the node's box face being pushed, the screen-aligned
@@ -237,6 +244,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         if (pivot is not { } p) { EndGizmoDrag(); return; }
         _gizmoPivot = p;
         bool hasBounds = selection.Nodes.Any(id => Scene?.Find(id)?.Bounds is not null);
+        Matrix4 frame = GizmoFrame(selection);
 
         // The selected nodes' editable boxes: face handles for bounds drags (translate mode
         // only — scale mode resizes bounds through its own axis and centre handles).
@@ -247,7 +255,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         if (_gizmoDrag is { } drag)
         {
             ApplyGizmoDrag(drag, state, viewportWidth, viewportHeight);
-            if (Debug is not null) Gizmo.Draw(Debug, Camera, p, drag.Part, Gizmo.Mode, hasBounds, viewportHeight);
+            if (Debug is not null) Gizmo.Draw(Debug, Camera, p, drag.Part, Gizmo.Mode, hasBounds, viewportHeight, drag.Frame);
             if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndGizmoDrag();
             return;
         }
@@ -257,7 +265,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             ApplyBoundsDrag(boundsDrag, state, viewportWidth, viewportHeight);
             if (Debug is not null)
             {
-                Gizmo.Draw(Debug, Camera, p, GizmoPart.None, Gizmo.Mode, hasBounds, viewportHeight);
+                Gizmo.Draw(Debug, Camera, p, GizmoPart.None, Gizmo.Mode, hasBounds, viewportHeight, frame);
                 Gizmo.DrawBoxHandles(Debug, _boundsHandleViews, boundsDrag.Handle, HandleSize(boundsDrag.Node));
             }
             if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndGizmoDrag();
@@ -265,7 +273,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         }
 
         _gizmoHover = Gizmo.PickPart(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight,
-            p, Gizmo.Mode, hasBounds);
+            p, Gizmo.Mode, hasBounds, frame);
 
         // A press grabs a drag: the select flow and the orbit stand down. Priority: a box
         // face's centre handle (the most specific bounds intent), then the gizmo's own
@@ -305,6 +313,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             {
                 Part = _gizmoHover,
                 Pivot = p,
+                Frame = frame,
                 StartMouseX = state.MouseX,
                 StartMouseY = state.MouseY,
                 StartPivotDistance = RayPivotDistance(ray, p),
@@ -338,29 +347,29 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
                     }
                     if (gizmoDrag.Part.Kind == GizmoPartKind.Axis)
                     {
-                        gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Part.Axis);
-                        gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                        gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Axis(gizmoDrag.Part.Axis));
+                        gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, gizmoDrag.Axis(gizmoDrag.Part.Axis));
                     }
                     break;
                 case GizmoPartKind.Axis:
-                    gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Part.Axis);
+                    gizmoDrag.StartAxisPoint = TransformGizmo.ClosestPointOnAxis(ray, p, gizmoDrag.Axis(gizmoDrag.Part.Axis));
                     // The axis scale's ratio measures along the axis from the pivot; a grab
                     // at the pivot would divide by zero, so fall back to the radial measure.
-                    gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                    gizmoDrag.StartAxisT = Vector3.Dot(gizmoDrag.StartAxisPoint - p, gizmoDrag.Axis(gizmoDrag.Part.Axis));
                     if (Gizmo.Mode == TransformMode.Rotate)
                     {
                         // The angle on the grabbed circle at grab time; the drag's delta
                         // turns the selection about that circle's axis.
-                        var hit = TransformGizmo.RayPlaneHit(ray, p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis));
+                        var hit = TransformGizmo.RayPlaneHit(ray, p, gizmoDrag.Axis(gizmoDrag.Part.Axis));
                         gizmoDrag.StartAngle = hit is { } h
-                            ? TransformGizmo.PlaneAngle(p, TransformGizmo.AxisDirection(gizmoDrag.Part.Axis), h)
+                            ? TransformGizmo.PlaneAngle(p, gizmoDrag.Axis(gizmoDrag.Part.Axis), h)
                             : 0f;
                     }
                     break;
                 case GizmoPartKind.Plane:
                     var planeNormal = Vector3.Normalize(Vector3.Cross(
-                        TransformGizmo.AxisDirection(gizmoDrag.Part.Axis),
-                        TransformGizmo.AxisDirection(gizmoDrag.Part.Axis2)));
+                        gizmoDrag.Axis(gizmoDrag.Part.Axis),
+                        gizmoDrag.Axis(gizmoDrag.Part.Axis2)));
                     gizmoDrag.StartPlaneHit = TransformGizmo.RayPlaneHit(ray, p, planeNormal) ?? p;
                     break;
             }
@@ -374,10 +383,23 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
         if (Debug is not null)
         {
-            Gizmo.Draw(Debug, Camera, p, _gizmoHover, Gizmo.Mode, hasBounds, viewportHeight);
+            Gizmo.Draw(Debug, Camera, p, _gizmoHover, Gizmo.Mode, hasBounds, viewportHeight, frame);
             if (_boundsHandles.Count > 0)
                 Gizmo.DrawBoxHandles(Debug, _boundsHandleViews, _boundsHover, HandleSize(null));
         }
+    }
+
+    /// <summary>The gizmo's orientation frame: the first selected node's rotation for the
+    /// scale and rotate gizmos (the handles align with the object, so a rotated trigger box
+    /// scales along its own edges and its circles turn it about its own axes), identity for
+    /// translate (which stays world-aligned).</summary>
+    private Matrix4 GizmoFrame(SelectionSet selection)
+    {
+        if (Gizmo.Mode == TransformMode.Translate) return Matrix4.Identity;
+        foreach (var id in selection.Nodes)
+            if (Scene?.Find(id) is { } node)
+                return TransformGizmo.RotationFrame(node.Transform);
+        return Matrix4.Identity;
     }
 
     /// <summary>The face handles of every selected node that carries editable bounds, in mesh
@@ -517,36 +539,26 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             case TransformMode.Rotate when drag.Part.Kind == GizmoPartKind.Axis:
             {
                 // Turn about the grabbed circle's axis through the pivot: the positions
-                // orbit and the matching Euler angle follows. The circle's plane hit gives
-                // the pointer's angle on the circle; the delta from the grab turns.
-                var axisDir = TransformGizmo.AxisDirection(drag.Part.Axis);
+                // orbit and every node's rotation gains the turn. The circle's plane hit
+                // gives the pointer's angle on the circle; the delta from the grab turns.
+                // The axis is the gizmo frame's (the object's own axis in rotate mode), so
+                // the turn is about a fixed world axis through the pivot: each node's
+                // rotation gains the turn (System.Numerics composes q2*q1 as "q1 then q2",
+                // so the turn goes on the left) and is re-decomposed to the record's Euler
+                // angles — which for a world-aligned frame lands on the one Euler component
+                // the world axis maps to, exactly as before.
+                var axisDir = drag.Axis(drag.Part.Axis);
                 if (TransformGizmo.RayPlaneHit(ray, drag.Pivot, axisDir) is not { } hit) return;
                 float angle = TransformGizmo.WrapAngle(
                     TransformGizmo.PlaneAngle(drag.Pivot, axisDir, hit) - drag.StartAngle);
-                // Mesh axis → world axis and Euler component: mesh X is world X, mesh Y is
-                // the world's up (Z), mesh Z is world -Y. The engine's Euler turns clockwise
-                // about the positive world axis, hence the minus (the mesh-Z case turns
-                // about -Y, so its Euler Y gains the angle).
-                var (worldAxis, eulerIndex) = drag.Part.Axis switch
-                {
-                    GizmoAxis.X => (System.Numerics.Vector3.UnitX, 0),
-                    GizmoAxis.Y => (System.Numerics.Vector3.UnitZ, 2),
-                    _ => (-System.Numerics.Vector3.UnitY, 1),
-                };
-                float eulerSign = drag.Part.Axis == GizmoAxis.Z ? 1f : -1f;
+                var worldAxis = SkyRender.World.ReferencePlacement.ToWorldSpace(axisDir);
                 var turn = System.Numerics.Quaternion.CreateFromAxisAngle(worldAxis, angle);
                 var pivotWorld = SkyRender.World.ReferencePlacement.ToWorldSpace(drag.Pivot);
                 foreach (var (node, start) in drag.Starts)
                 {
                     var offset = System.Numerics.Vector3.Transform(start.Position - pivotWorld, turn);
-                    var euler = start.RotationRadians;
-                    float value = eulerSign * angle;
-                    euler = eulerIndex switch
-                    {
-                        0 => new System.Numerics.Vector3(euler.X + value, euler.Y, euler.Z),
-                        1 => new System.Numerics.Vector3(euler.X, euler.Y + value, euler.Z),
-                        _ => new System.Numerics.Vector3(euler.X, euler.Y, euler.Z + value),
-                    };
+                    var euler = SkyRender.World.ReferencePlacement.ToEulerAngles(
+                        turn * SkyRender.World.ReferencePlacement.RotationQuaternion(start.RotationRadians));
                     node.SetPlacement(start with { Position = pivotWorld + offset, RotationRadians = euler });
                 }
                 break;
@@ -572,8 +584,10 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             {
                 // One dimension of a box: the ratio of the pointer's axis distance from the
                 // pivot scales that bounds component alone (mesh x → x, mesh y → z, mesh z → y).
-                var dir = TransformGizmo.AxisDirection(drag.Part.Axis);
-                float now = Vector3.Dot(TransformGizmo.ClosestPointOnAxis(ray, drag.Pivot, drag.Part.Axis) - drag.Pivot, dir);
+                // The axis is the gizmo frame's (the object's own edge), so the measure runs
+                // along the edge you see.
+                var dir = drag.Axis(drag.Part.Axis);
+                float now = Vector3.Dot(TransformGizmo.ClosestPointOnAxis(ray, drag.Pivot, dir) - drag.Pivot, dir);
                 float factor = Math.Clamp(now / MathF.Max(MathF.Abs(drag.StartAxisT), 1e-3f), 1e-3f, 1e3f)
                     * MathF.Sign(drag.StartAxisT == 0 ? 1 : drag.StartAxisT);
                 foreach (var (node, start) in drag.BoundStarts)

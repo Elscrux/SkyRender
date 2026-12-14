@@ -60,7 +60,10 @@ public readonly record struct GizmoPart(GizmoPartKind Kind, GizmoAxis Axis, Gizm
 /// selected nodes' placements, release ends it); this class carries the mode, the axis
 /// picking and the drag maths, and draws through <see cref="DebugDraw"/>. All maths is in the
 /// scene's mesh space (Y up); placement deltas convert back to Skyrim's Z-up world through
-/// <see cref="SkyRender.World.ReferencePlacement.ToWorldSpace"/>.</summary>
+/// <see cref="SkyRender.World.ReferencePlacement.ToWorldSpace"/>. The scale and rotate
+/// gizmos take an orientation frame (the object's rotation, so a rotated trigger box's
+/// handles sit on its own edges and its circles turn it about its own axes); translate stays
+/// world-aligned.</summary>
 public sealed class TransformGizmo
 {
     /// <summary>The axis arrows' length in pixels, measured at the pivot's depth along the
@@ -109,9 +112,17 @@ public sealed class TransformGizmo
         _ => Vector3.Zero,
     };
 
+    /// <summary>The axis direction in mesh space, turned by the gizmo's orientation frame
+    /// (the object's rotation for the scale and rotate gizmos, so a rotated trigger box's
+    /// handles sit on its own edges). Identity keeps the world axes.</summary>
+    public static Vector3 AxisDirection(GizmoAxis axis, Matrix4 frame) =>
+        Vector3.Normalize(Vector3.TransformNormal(AxisDirection(axis), frame));
+
     /// <summary>Which axis the pointer ray passes near, at the given pivot.</summary>
-    public GizmoAxis PickAxis(OrbitCamera camera, float mouseX, float mouseY, int width, int height, Vector3 pivot)
+    public GizmoAxis PickAxis(OrbitCamera camera, float mouseX, float mouseY, int width, int height, Vector3 pivot,
+        Matrix4? frame = null)
     {
+        var f = frame ?? Matrix4.Identity;
         var ray = ViewportPicker.RayFromScreen(camera, mouseX, mouseY, width, height);
         float axisLength = AxisLength(camera, pivot, height);
         float pickRadius = axisLength * PickRadiusFraction;
@@ -119,7 +130,7 @@ public sealed class TransformGizmo
         float bestDistance = pickRadius;
         foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
         {
-            float distance = RaySegmentDistance(ray, pivot, pivot + AxisDirection(axis) * axisLength, out _);
+            float distance = RaySegmentDistance(ray, pivot, pivot + AxisDirection(axis, f) * axisLength, out _);
             if (distance < bestDistance)
             {
                 bestDistance = distance;
@@ -132,10 +143,13 @@ public sealed class TransformGizmo
     /// <summary>Which gizmo handle the pointer is over, for the given mode. Planes and the
     /// centre pick by screen distance to their projected centres; axes by ray-segment
     /// distance (a line has no screen centre). The centre wins first (it sits where the
-    /// axes start), then planes (they sit between the axes), then axes.</summary>
+    /// axes start), then planes (they sit between the axes), then axes. The
+    /// <paramref name="frame"/> turns every axis direction (the object's rotation for the
+    /// scale and rotate gizmos; identity for translate).</summary>
     public GizmoPart PickPart(OrbitCamera camera, float mouseX, float mouseY, int width, int height,
-        Vector3 pivot, TransformMode mode, bool hasBounds)
+        Vector3 pivot, TransformMode mode, bool hasBounds, Matrix4? frame = null)
     {
+        var f = frame ?? Matrix4.Identity;
         float length = AxisLength(camera, pivot, height);
         var viewProj = camera.GetViewMatrix() * camera.GetProjectionMatrix(width / (float)height);
 
@@ -147,7 +161,7 @@ public sealed class TransformGizmo
             // scalable, so the centre cube alone.
             if (hasBounds)
                 foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
-                    if (ScreenDistance(viewProj, width, height, pivot + AxisDirection(axis) * length,
+                    if (ScreenDistance(viewProj, width, height, pivot + AxisDirection(axis, f) * length,
                             mouseX, mouseY) <= PartPickRadiusPx)
                         return GizmoPart.AxisPart(axis);
             return GizmoPart.None;
@@ -165,10 +179,10 @@ public sealed class TransformGizmo
             bool bestSolid = false;
             foreach (var (a, b) in new[] { (GizmoAxis.X, GizmoAxis.Y), (GizmoAxis.Y, GizmoAxis.Z), (GizmoAxis.X, GizmoAxis.Z) })
             {
-                var center = pivot + (AxisDirection(a) + AxisDirection(b)) * (length * PlaneOffsetFraction);
+                var center = pivot + (AxisDirection(a, f) + AxisDirection(b, f)) * (length * PlaneOffsetFraction);
                 var distance = ProjectedQuadDistance(viewProj, width, height, center,
-                    AxisDirection(a) * length * PlaneSizeFraction,
-                    AxisDirection(b) * length * PlaneSizeFraction,
+                    AxisDirection(a, f) * length * PlaneSizeFraction,
+                    AxisDirection(b, f) * length * PlaneSizeFraction,
                     mouseX, mouseY, out bool solid);
                 if (distance < bestPlane)
                 {
@@ -183,7 +197,7 @@ public sealed class TransformGizmo
             // edge-on) competes by distance only, after the axes: its drag is degenerate
             // there anyway (the pointer ray lies in the plane).
             if (bestA != GizmoAxis.None && bestSolid && bestPlane <= 0f) return GizmoPart.PlanePart(bestA, bestB);
-            var axisPick = PickAxis(camera, mouseX, mouseY, width, height, pivot);
+            var axisPick = PickAxis(camera, mouseX, mouseY, width, height, pivot, f);
             if (axisPick != GizmoAxis.None) return GizmoPart.AxisPart(axisPick);
             if (bestA != GizmoAxis.None) return GizmoPart.PlanePart(bestA, bestB);
             return GizmoPart.None;
@@ -196,7 +210,7 @@ public sealed class TransformGizmo
         float bestDistance = PartPickRadiusPx;
         foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
         {
-            var normal = AxisDirection(axis);
+            var normal = AxisDirection(axis, f);
             var helper = MathF.Abs(normal.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX;
             var u = Vector3.Normalize(Vector3.Cross(normal, helper));
             var v = Vector3.Cross(normal, u);
@@ -321,25 +335,28 @@ public sealed class TransformGizmo
     /// mode changes what is drawn: arrows with filled cone heads and filled plane squares to
     /// move (the squares read from both sides — the fill is drawn double-sided), three
     /// circles to turn about any axis, filled cubes at the centre and the axis tips to
-    /// scale.</summary>
+    /// scale. The <paramref name="frame"/> turns every axis direction (the object's rotation
+    /// for the scale and rotate gizmos, so the handles sit on the object's own edges;
+    /// identity for translate, which stays world-aligned).</summary>
     public void Draw(DebugDraw draw, OrbitCamera camera, Vector3 pivot, GizmoPart highlighted,
-        TransformMode mode, bool hasBounds, int viewportHeight)
+        TransformMode mode, bool hasBounds, int viewportHeight, Matrix4? frame = null)
     {
+        var f = frame ?? Matrix4.Identity;
         float length = AxisLength(camera, pivot, viewportHeight);
         switch (mode)
         {
             case TransformMode.Translate:
                 foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
-                    DrawArrow(draw, pivot, axis, length, highlighted == GizmoPart.AxisPart(axis));
+                    DrawArrow(draw, pivot, AxisDirection(axis, f), axis, length, highlighted == GizmoPart.AxisPart(axis));
                 foreach (var (a, b) in new[] { (GizmoAxis.X, GizmoAxis.Y), (GizmoAxis.Y, GizmoAxis.Z), (GizmoAxis.X, GizmoAxis.Z) })
-                    DrawPlaneSquare(draw, pivot, a, b, length,
+                    DrawPlaneSquare(draw, pivot, a, b, AxisDirection(a, f), AxisDirection(b, f), length,
                         highlighted == GizmoPart.PlanePart(a, b));
                 break;
             case TransformMode.Rotate:
                 foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
                 {
                     var color = AxisColor(axis) * (highlighted == GizmoPart.AxisPart(axis) ? 1.35f : 0.9f);
-                    DrawTubeCircle(draw, pivot, length * 0.85f, AxisDirection(axis), color, LineWidth);
+                    DrawTubeCircle(draw, pivot, length * 0.85f, AxisDirection(axis, f), color, LineWidth);
                 }
                 break;
             case TransformMode.Scale:
@@ -351,7 +368,7 @@ public sealed class TransformGizmo
                 if (hasBounds)
                     foreach (var axis in new[] { GizmoAxis.X, GizmoAxis.Y, GizmoAxis.Z })
                     {
-                        var dir = AxisDirection(axis);
+                        var dir = AxisDirection(axis, f);
                         var bright = AxisColor(axis) * (highlighted == GizmoPart.AxisPart(axis) ? 1.35f : 0.85f);
                         var end = pivot + dir * length;
                         draw.Tube(pivot, end, bright, LineWidth);
@@ -362,9 +379,8 @@ public sealed class TransformGizmo
         }
     }
 
-    private void DrawArrow(DebugDraw draw, Vector3 pivot, GizmoAxis axis, float length, bool bright)
+    private void DrawArrow(DebugDraw draw, Vector3 pivot, Vector3 dir, GizmoAxis axis, float length, bool bright)
     {
-        var dir = AxisDirection(axis);
         var color = AxisColor(axis) * (bright ? 1.35f : 0.85f);
         var end = pivot + dir * length;
         // A 3D tube shaft with a 3D cone head, both lit by the debug shader's fake sun.
@@ -392,10 +408,9 @@ public sealed class TransformGizmo
         }
     }
 
-    private void DrawPlaneSquare(DebugDraw draw, Vector3 pivot, GizmoAxis a, GizmoAxis b, float length, bool bright)
+    private void DrawPlaneSquare(DebugDraw draw, Vector3 pivot, GizmoAxis a, GizmoAxis b, Vector3 ua, Vector3 ub,
+        float length, bool bright)
     {
-        var ua = AxisDirection(a);
-        var ub = AxisDirection(b);
         var center = pivot + (ua + ub) * (length * PlaneOffsetFraction);
         var half = length * PlaneSizeFraction;
         var color = (AxisColor(a) + AxisColor(b)) * 0.5f;
@@ -431,6 +446,23 @@ public sealed class TransformGizmo
         int[] edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
         for (int i = 0; i < edges.Length; i += 2)
             draw.Tube(c[edges[i]], c[edges[i + 1]], tint, LineWidth);
+    }
+
+    /// <summary>The rotation part of a node transform as a gizmo orientation frame (the
+    /// basis rows normalized, so a uniform scale does not skew it), or identity for a
+    /// degenerate transform. The session passes the selected node's frame to
+    /// <see cref="Draw"/> and <see cref="PickPart"/> for the scale and rotate modes.</summary>
+    public static Matrix4 RotationFrame(Matrix4 transform)
+    {
+        var x = transform.Row0.Xyz;
+        var y = transform.Row1.Xyz;
+        var z = transform.Row2.Xyz;
+        if (x.Length < 1e-6f || y.Length < 1e-6f || z.Length < 1e-6f) return Matrix4.Identity;
+        return new Matrix4(
+            new Vector4(Vector3.Normalize(x), 0f),
+            new Vector4(Vector3.Normalize(y), 0f),
+            new Vector4(Vector3.Normalize(z), 0f),
+            Vector4.UnitW);
     }
 
     /// <summary>The gizmo's axis length in world units, so it draws <see cref="AxisLengthPx"/>
@@ -481,9 +513,15 @@ public sealed class TransformGizmo
 
     /// <summary>The point on the infinite axis line (through <paramref name="pivot"/> along
     /// <paramref name="axis"/>) closest to the pointer ray.</summary>
-    public static Vector3 ClosestPointOnAxis(in Ray ray, Vector3 pivot, GizmoAxis axis)
+    public static Vector3 ClosestPointOnAxis(in Ray ray, Vector3 pivot, GizmoAxis axis) =>
+        ClosestPointOnAxis(ray, pivot, AxisDirection(axis));
+
+    /// <summary>The point on the infinite line through <paramref name="pivot"/> along
+    /// <paramref name="axisDir"/> closest to the pointer ray (the object-aligned gizmo's
+    /// drag measure: pass the framed axis direction).</summary>
+    public static Vector3 ClosestPointOnAxis(in Ray ray, Vector3 pivot, Vector3 axisDir)
     {
-        var dir = AxisDirection(axis);
+        var dir = axisDir;
         var ao = pivot - ray.Origin;
         float dirdir = Vector3.Dot(dir, dir);
         float dirao = Vector3.Dot(dir, ao);

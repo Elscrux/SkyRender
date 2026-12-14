@@ -914,6 +914,171 @@ public class ViewportSelectionTests
     }
 
     [Fact]
+    public void Session_ObjectAlignedScaleTip_SitsOnTheObjectsOwnEdge()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        session.Camera.Elevation = 30f;
+        // A quarter-turn heading: the object's own Z edge now points world up (mesh +Y),
+        // so its Z tip must sit there — not where the world Z tip (towards the camera) is.
+        node.SetPlacement(new NodePlacement(System.Numerics.Vector3.Zero,
+            new System.Numerics.Vector3(0f, 0f, MathF.PI / 2f), 1f));
+        node.SetBounds(new System.Numerics.Vector3(5f, 5f, 5f));
+        session.Selection!.Add(1ul);
+        var sink = Sink(session);
+
+        sink.KeyDown(ViewportKey.T);   // scale mode
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.T);
+        session.Update(0.016f, Width, Height);
+
+        var pivot = node.Transform.ExtractTranslation();
+        var frame = TransformGizmo.RotationFrame(node.Transform);
+        float length = session.Gizmo.AxisLength(session.Camera, pivot, Height);
+        var framedTip = TransformGizmo.ProjectToScreen(session.Camera,
+            pivot + TransformGizmo.AxisDirection(GizmoAxis.Z, frame) * length, Width, Height)!.Value;
+        var unframedTip = TransformGizmo.ProjectToScreen(session.Camera,
+            pivot + Vector3.UnitZ * length, Width, Height)!.Value;
+
+        (float px, float py)? press = null;
+        for (float y = 0; y < Height && press is null; y += 4)
+            for (float x = 0; x < Width && press is null; x += 4)
+                if (session.Gizmo.PickPart(session.Camera, x, y, Width, Height, pivot,
+                        TransformMode.Scale, hasBounds: true, frame) is { } part
+                    && part.Kind == GizmoPartKind.Axis && part.Axis == GizmoAxis.Z)
+                    press = (x, y);
+        press.Should().NotBeNull("the object's own Z edge is on screen after the heading turn");
+        var (sx, sy) = press!.Value;
+        Vector2.Distance(new Vector2(sx, sy), framedTip).Should().BeLessThan(24f,
+            "the Z tip sits on the object's own Z edge");
+        Vector2.Distance(new Vector2(sx, sy), unframedTip).Should().BeGreaterThan(60f,
+            "the tip no longer sits on the world Z axis");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_ObjectAlignedScaleDrag_ResizesTheDimensionOfTheEdgeYouGrab()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        session.Camera.Elevation = 30f;
+        node.SetPlacement(new NodePlacement(System.Numerics.Vector3.Zero,
+            new System.Numerics.Vector3(0f, 0f, MathF.PI / 2f), 1f));
+        node.SetBounds(new System.Numerics.Vector3(5f, 5f, 5f));
+        session.Selection!.Add(1ul);
+        var sink = Sink(session);
+
+        sink.KeyDown(ViewportKey.T);   // scale mode
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.T);
+        session.Update(0.016f, Width, Height);
+
+        // The object's own Z edge points screen-left after the heading turn (mesh -X);
+        // grab its tip and drag left (along the edge) to grow it.
+        var pivot = node.Transform.ExtractTranslation();
+        var frame = TransformGizmo.RotationFrame(node.Transform);
+        (float px, float py)? press = null;
+        for (float y = 0; y < Height && press is null; y += 4)
+            for (float x = 0; x < Width && press is null; x += 4)
+                if (session.Gizmo.PickPart(session.Camera, x, y, Width, Height, pivot,
+                        TransformMode.Scale, hasBounds: true, frame) is { } part
+                    && part.Kind == GizmoPartKind.Axis && part.Axis == GizmoAxis.Z)
+                    press = (x, y);
+        press.Should().NotBeNull("the object's own Z edge is on screen");
+        var (sx, sy) = press!.Value;
+
+        sink.PointerMove(sx, sy);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(sx - 50f, sy);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        var bounds = node.Bounds!.Value;
+        bounds.Y.Should().BeGreaterThan(5f, "the object's Z tip scales the Y extent (mesh Z is Z-up Y)");
+        bounds.X.Should().Be(5f, "the other extents stay");
+        bounds.Z.Should().Be(5f);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_ObjectAlignedRotate_TurnsAboutTheObjectsOwnAxis()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        session.Camera.Elevation = 30f;
+        // A quarter-turn roll: the object's own up (mesh Y) now points towards the camera
+        // (mesh +Z), so its Y circle faces the camera and turning it turns the object about
+        // its own up — which the turn must preserve.
+        node.SetPlacement(new NodePlacement(System.Numerics.Vector3.Zero,
+            new System.Numerics.Vector3(MathF.PI / 2f, 0f, 0f), 1f));
+        session.Selection!.Add(1ul);
+        var sink = Sink(session);
+
+        sink.KeyDown(ViewportKey.R);   // rotate mode
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.R);
+        session.Update(0.016f, Width, Height);
+
+        var pivot = node.Transform.ExtractTranslation();
+        var frame = TransformGizmo.RotationFrame(node.Transform);
+        (float px, float py)? press = null;
+        for (float y = 0; y < Height && press is null; y += 4)
+            for (float x = 0; x < Width && press is null; x += 4)
+                if (session.Gizmo.PickPart(session.Camera, x, y, Width, Height, pivot,
+                        TransformMode.Rotate, hasBounds: false, frame) is { } part
+                    && part.Kind == GizmoPartKind.Axis && part.Axis == GizmoAxis.Y)
+                    press = (x, y);
+        press.Should().NotBeNull("the object's own up circle faces the camera after the roll");
+        var (sx, sy) = press!.Value;
+
+        sink.PointerMove(sx, sy);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(sx + 60, sy);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        node.Placement!.RotationRadians.Should().NotBeEquivalentTo(
+            new System.Numerics.Vector3(MathF.PI / 2f, 0f, 0f),
+            "the drag turned the object about its own up axis");
+        // Turning about the object's own up preserves that axis: it still points mesh -Z
+        // (the roll pointed the object's up away from the camera).
+        var upAfter = TransformGizmo.AxisDirection(GizmoAxis.Y,
+            TransformGizmo.RotationFrame(node.Transform));
+        (upAfter + Vector3.UnitZ).Length.Should().BeLessThan(1e-4f, "the turned-about axis is preserved");
+        node.Placement.Position.Should().BeEquivalentTo(System.Numerics.Vector3.Zero,
+            "a single node at the pivot does not orbit");
+        session.Camera.Azimuth.Should().Be(0f, "the rotate drag must not orbit the camera");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_TranslateStaysWorldAligned_OnARotatedObject()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        // A quarter-turn heading: an object-aligned translate would move along the object's
+        // own X (world north); the translate gizmo must keep the world axes.
+        node.SetPlacement(new NodePlacement(System.Numerics.Vector3.Zero,
+            new System.Numerics.Vector3(0f, 0f, MathF.PI / 2f), 1f));
+        session.Selection!.Add(1ul);
+        var sink = Sink(session);
+
+        sink.PointerMove(520f, 300f);   // the world X arrow (unrotated frame)
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(620f, 300f);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        var placement = node.Placement!;
+        placement.Position.X.Should().BeGreaterThan(5f, "the drag moved the node along the world X axis");
+        placement.Position.Y.Should().Be(0f, "the translate gizmo stays world-aligned on a rotated object");
+        placement.Position.Z.Should().Be(0f);
+        session.Dispose();
+    }
+
+    [Fact]
     public void Session_UnhideAll_AlsoBindsToControlH()
     {
         var session = NewSelectionSession(out _, out var node);

@@ -2,6 +2,7 @@ using System;
 using OpenTK.Mathematics;
 using NVec3 = System.Numerics.Vector3;
 using NMat4 = System.Numerics.Matrix4x4;
+using NQuaternion = System.Numerics.Quaternion;
 
 namespace SkyRender.World;
 
@@ -31,6 +32,35 @@ public static class ReferencePlacement
     public static NMat4 Rotation(NVec3 anglesRadians)
         => NMat4.CreateRotationZ(-anglesRadians.Z) * NMat4.CreateRotationY(-anglesRadians.Y)
          * NMat4.CreateRotationX(-anglesRadians.X);
+
+    /// <summary>The same rotation as <see cref="Rotation"/>, as a quaternion
+    /// (<c>Quaternion.Transform(v, q)</c> applies the engine's angles to <paramref name="v"/>
+    /// — System.Numerics is row-vector throughout, so the quaternion carries
+    /// <see cref="Rotation"/>'s matrix as is). The rotate drag composes turns in quaternion
+    /// space and reads the result back with <see cref="ToEulerAngles"/>.</summary>
+    public static NQuaternion RotationQuaternion(NVec3 anglesRadians)
+        => NQuaternion.CreateFromRotationMatrix(Rotation(anglesRadians));
+
+    /// <summary>The record's three angles (radians) for a rotation quaternion
+    /// (<see cref="RotationQuaternion"/>'s convention). The inverse of the quaternion path:
+    /// the quaternion's matrix is transposed into the standard column-vector form and
+    /// decomposed straight out of its entries, with the gimbal-lock case (pitch ±90°)
+    /// zeroing the Z turn and putting the whole turn in X.</summary>
+    public static NVec3 ToEulerAngles(NQuaternion rotation)
+    {
+        // CreateFromQuaternion yields the row-vector (clockwise) matrix; its transpose is
+        // the standard column-vector form RotX(-x)·RotY(-y)·RotZ(-z) of the same rotation,
+        // whose entries decompose with the standard ZYX formulas.
+        var m = NMat4.Transpose(NMat4.CreateFromQuaternion(rotation));
+        float sy = Math.Clamp(m.M13, -1f, 1f);
+        float y = -MathF.Asin(sy);
+        if (MathF.Abs(sy) < 1f - 1e-6f)
+            return new NVec3(MathF.Atan2(m.M23, m.M33), y, MathF.Atan2(m.M12, m.M11));
+        // Gimbal lock: only the X±Z sum survives; the convention zeroes Z.
+        return y < 0f
+            ? new NVec3(-MathF.Atan2(m.M21, m.M22), y, 0f)
+            : new NVec3(MathF.Atan2(m.M21, m.M22), y, 0f);
+    }
 
     /// <summary>
     /// The mesh-space model transform for a reference at <paramref name="position"/> (Z-up world
