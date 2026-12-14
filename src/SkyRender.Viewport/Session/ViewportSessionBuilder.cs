@@ -20,6 +20,7 @@ public sealed class ViewportSessionBuilder
     private SelectionOptions _selectionOptions = new();
     private Action<Action>? _hostDispatcher;
     private Host.ICellSceneSource? _cellSource;
+    private IAssetProvider? _assetProvider;
 
     internal ViewportSessionBuilder(GlRenderer renderer, bool ownsRenderer)
     {
@@ -122,6 +123,17 @@ public sealed class ViewportSessionBuilder
         return this;
     }
 
+    /// <summary>Sets the session's asset source (default null): the <see cref="IAssetProvider"/>
+    /// the host's installers load meshes and textures through. <see cref="GameAssetResolver"/>
+    /// is the reference implementation (loose files first, then the BSAs in mod order); a host
+    /// with its own source passes its own. The session only stores it —
+    /// <see cref="ViewportSession.Assets"/> hands it back to the installers.</summary>
+    public ViewportSessionBuilder WithAssetProvider(IAssetProvider? provider)
+    {
+        _assetProvider = provider;
+        return this;
+    }
+
     /// <summary>Validates the feature dependencies and builds the session.</summary>
     public ViewportSession Build()
     {
@@ -129,6 +141,6 @@ public sealed class ViewportSessionBuilder
         // no off switch yet — the rule is enforced here so a future WithoutInput fails loudly
         // here instead of silently breaking the camera.
         return new ViewportSession(_renderer, _ownsRenderer, _sceneGraph, _input, _view, _debugDraw, _debugOptions,
-            _selection, _selectionOptions, _hostDispatcher, _cellSource);
+            _selection, _selectionOptions, _hostDispatcher, _cellSource, _assetProvider);
     }
 }

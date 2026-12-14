@@ -18,6 +18,26 @@ public static class NifFileLoader
         return bytes == null ? null : NifAccess.Load(bytes);
     }
 
+    /// <summary>Loads the NIF at a game-relative path through <paramref name="provider"/>
+    /// (the host's asset source — the resolver's loose-then-BSA lookup, or the host's own
+    /// <see cref="IAssetProvider"/>). Null when the asset is missing, unreadable or not a
+    /// valid NIF.</summary>
+    public static LoadedNif? TryLoadAsset(string relativePath, IAssetProvider provider)
+    {
+        try
+        {
+            using var stream = provider.Open(relativePath);
+            if (stream is null) return null;
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            return NifAccess.Load(buffer.ToArray());
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (NotSupportedException) { return null; }
+    }
+
     /// <summary>The bytes of the file at <paramref name="path"/>, read through
     /// <paramref name="resolver"/> when it is one of its in-memory archive paths; null when it
     /// cannot be read. For hosts that parse NIFs with their own library but need SkyRender's

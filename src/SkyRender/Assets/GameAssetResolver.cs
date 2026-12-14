@@ -75,7 +75,7 @@ public sealed record BsaAssetStats(
 /// implements <see cref="IBsaArchiveByteReader"/>, served from memory under a
 /// path-shaped key (see <see cref="AssetSource.IsInMemory"/>).
 /// </summary>
-public class GameAssetResolver
+public class GameAssetResolver : IAssetProvider
 {
     private readonly IDataFolderProvider _dataFolder;
     private readonly IBsaArchiveProvider _bsaProvider;
@@ -1347,6 +1347,10 @@ public class GameAssetResolver
             return null;
         }
     }
+
+    /// <summary>The <see cref="IAssetProvider"/> surface: the same lookup as
+    /// <see cref="OpenAssetStream"/> (loose first, then the BSAs in mod order).</summary>
+    Stream? IAssetProvider.Open(string relativePath) => OpenAssetStream(relativePath);
 
     private AssetSource TryResolveFromBsa(string relativeGamePath, string normalized)
     {

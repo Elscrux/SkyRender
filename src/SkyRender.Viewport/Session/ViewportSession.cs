@@ -38,12 +38,14 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     internal ViewportSession(GlRenderer renderer, bool ownsRenderer, bool sceneGraph,
         InputOptions input, ViewOptions view, bool debugDraw, DebugDrawOptions debugOptions,
         bool selection, SelectionOptions selectionOptions,
-        Action<Action>? hostDispatcher = null, Host.ICellSceneSource? cellSource = null)
+        Action<Action>? hostDispatcher = null, Host.ICellSceneSource? cellSource = null,
+        IAssetProvider? assetProvider = null)
     {
         _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
         _ownsRenderer = ownsRenderer;
         Options = view ?? throw new ArgumentNullException(nameof(view));
         _selectionOptions = selectionOptions ?? throw new ArgumentNullException(nameof(selectionOptions));
+        Assets = assetProvider;
 
         if (sceneGraph)
         {
@@ -87,6 +89,11 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// scales it in first person).</summary>
     public float FlySpeed { get => _navigation.FlySpeed; set => _navigation.FlySpeed = value; }
     public InputMap Input { get; private set; }
+
+    /// <summary>The session's asset source (the builder's <c>WithAssetProvider</c>), or null:
+    /// what the host's installers load meshes and textures through.
+    /// <see cref="GameAssetResolver"/> is the reference implementation.</summary>
+    public IAssetProvider? Assets { get; }
 
     /// <summary>The grouped render settings. A record: read it freely, change it through
     /// <see cref="ApplyView"/> — the session applies a changed record on the next frame.</summary>
