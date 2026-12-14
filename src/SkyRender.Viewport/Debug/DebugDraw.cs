@@ -91,17 +91,34 @@ public sealed class DebugDraw : IRenderOverlay
     /// <summary>An axis-aligned wireframe box.</summary>
     public void Box(Vector3 center, Vector3 halfExtents, Vector3? color = null, float life = 0f)
     {
-        var (x, y, z) = (halfExtents.X, halfExtents.Y, halfExtents.Z);
-        var c = new Vector3[8]
-        {
-            new(-x, -y, -z), new(x, -y, -z), new(x, y, -z), new(-x, y, -z),
-            new(-x, -y, z), new(x, -y, z), new(x, y, z), new(-x, y, z),
-        };
-        int[] edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
-        var lines = new List<OverlayLineSegment>(edges.Length / 2);
-        for (int i = 0; i < edges.Length; i += 2)
-            lines.Add(Segment(center + c[edges[i]], center + c[edges[i + 1]], color));
+        var lines = new List<OverlayLineSegment>(12);
+        BoxEdgesInto(lines, center, halfExtents, System.Numerics.Quaternion.Identity, color);
         Add(lines, life);
+    }
+
+    /// <summary>A wireframe box rotated by <paramref name="rotation"/> about its centre — a
+    /// trigger box drawn in its own frame, so the edges read as the object's edges. Takes
+    /// the host-facing quaternion (<see cref="SkyRender.ReferencePlacement.RotationQuaternion"/>
+    /// produces one; OpenTK's converts as <c>new Quaternion(x, y, z, w)</c>).</summary>
+    public void WireBox(Vector3 center, Vector3 halfExtents, System.Numerics.Quaternion rotation, Vector3? color = null, float life = 0f)
+    {
+        var lines = new List<OverlayLineSegment>(12);
+        BoxEdgesInto(lines, center, halfExtents, rotation, color);
+        Add(lines, life);
+    }
+
+    /// <summary>An arrow from <paramref name="from"/> to <paramref name="to"/>: a tube shaft
+    /// with a cone head, both lit by the debug shader's fake sun (the gizmo's arrow shape).</summary>
+    public void Arrow(Vector3 from, Vector3 to, Vector3? color = null, float widthPx = 8f, float life = 0f)
+    {
+        var axis = to - from;
+        float length = axis.Length;
+        if (length < 1e-6f) return;
+        axis /= length;
+        float headLength = length * 0.22f;
+        float headRadius = length * 0.09f;
+        Tube(from, to - axis * headLength * 0.6f, color, widthPx, life);
+        Cone(to - axis * headLength, to, headRadius, color, life: life);
     }
 
     /// <summary>A wireframe sphere: three great circles (XY, XZ, YZ planes).</summary>
@@ -305,6 +322,26 @@ public sealed class DebugDraw : IRenderOverlay
     private static void TriInto(List<float> into, Vector3 p0, Vector3 n0, Vector3 p1, Vector3 n1, Vector3 p2, Vector3 n2)
     {
         into.AddRange([p0.X, p0.Y, p0.Z, n0.X, n0.Y, n0.Z, p1.X, p1.Y, p1.Z, n1.X, n1.Y, n1.Z, p2.X, p2.Y, p2.Z, n2.X, n2.Y, n2.Z]);
+    }
+
+    private static void BoxEdgesInto(List<OverlayLineSegment> into, Vector3 center, Vector3 halfExtents,
+        System.Numerics.Quaternion rotation, Vector3? color)
+    {
+        var (x, y, z) = (halfExtents.X, halfExtents.Y, halfExtents.Z);
+        var c = new Vector3[8]
+        {
+            new(-x, -y, -z), new(x, -y, -z), new(x, y, -z), new(-x, y, -z),
+            new(-x, -y, z), new(x, -y, z), new(x, y, z), new(-x, y, z),
+        };
+        int[] edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
+        for (int i = 0; i < edges.Length; i += 2)
+        {
+            var a = System.Numerics.Vector3.Transform(
+                new System.Numerics.Vector3(c[edges[i]].X, c[edges[i]].Y, c[edges[i]].Z), rotation);
+            var b = System.Numerics.Vector3.Transform(
+                new System.Numerics.Vector3(c[edges[i + 1]].X, c[edges[i + 1]].Y, c[edges[i + 1]].Z), rotation);
+            into.Add(Segment(center + new Vector3(a.X, a.Y, a.Z), center + new Vector3(b.X, b.Y, b.Z), color));
+        }
     }
 
     private static OverlayLineSegment Segment(Vector3 a, Vector3 b, Vector3? color) => new()

@@ -5,6 +5,7 @@ using System.Text;
 using FluentAssertions;
 using OpenTK.Mathematics;
 using SkyRender.Viewport;
+using SkyRender.Viewport.Debug;
 using SkyRender.Viewport.Input;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
@@ -429,5 +430,30 @@ public class ViewportSessionTests
         state.EndFrame();
         state.KeyDown(ViewportKey.Home);
         map.WasTriggered(ViewportAction.Reframe, state).Should().BeFalse();
+    }
+
+    // ---- debug draw helpers ----
+
+    [Fact]
+    public void DebugDraw_WireBox_DrawsOneTwelveEdgeShape()
+    {
+        var debug = new DebugDraw();
+        var rotation = System.Numerics.Quaternion.CreateFromAxisAngle(System.Numerics.Vector3.UnitZ, MathF.PI / 2f);
+
+        debug.WireBox(new Vector3(1f, 2f, 3f), new Vector3(1f, 2f, 4f), rotation);
+
+        debug.ShapeCount.Should().Be(1);
+        debug.Clear();
+        debug.ShapeCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void DebugDraw_Arrow_DrawsShaftAndHead()
+    {
+        var debug = new DebugDraw();
+
+        debug.Arrow(Vector3.Zero, new Vector3(0f, 0f, 10f));
+
+        debug.ShapeCount.Should().Be(2, "a tube shaft and a cone head");
     }
 }
