@@ -12,6 +12,10 @@ public interface IViewportEdit
     /// <summary>What the edit did, for a host's undo UI.</summary>
     string Label { get; }
 
+    /// <summary>The nodes the edit touched, for the host API's edit event (edits that do
+    /// not track them report none).</summary>
+    IReadOnlyList<ulong> AffectedNodes => [];
+
     /// <summary>Reverts the edit.</summary>
     void Undo(ViewportSession session);
 
@@ -44,6 +48,8 @@ public sealed class DeleteEdit : IViewportEdit
 
     public string Label => _nodes.Count == 1 ? $"Delete {_nodes[0].Node.Label}" : $"Delete {_nodes.Count} objects";
 
+    public IReadOnlyList<ulong> AffectedNodes => _nodes.Select(n => n.Node.Id).ToList();
+
     public void Undo(ViewportSession session)
     {
         foreach (var captured in _nodes)
@@ -69,6 +75,8 @@ public sealed class VisibilityEdit : IViewportEdit
 
     public string Label => _entries.Count == 1 ? $"Hide {_entries[0].Node.Label}" : $"Hide {_entries.Count} objects";
 
+    public IReadOnlyList<ulong> AffectedNodes => _entries.Select(e => e.Node.Id).ToList();
+
     public void Undo(ViewportSession session)
     {
         foreach (var (node, visible) in _entries) node.Visible = visible;
@@ -91,6 +99,8 @@ public sealed class TransformEdit : IViewportEdit
 
     public string Label => _entries.Count == 1 ? $"Move {_entries[0].Node.Label}" : $"Move {_entries.Count} objects";
 
+    public IReadOnlyList<ulong> AffectedNodes => _entries.Select(e => e.Node.Id).ToList();
+
     public void Undo(ViewportSession session)
     {
         foreach (var (node, before, _) in _entries) node.SetPlacement(before);
@@ -111,6 +121,8 @@ public sealed class BoundsEdit : IViewportEdit
     public BoundsEdit(List<(SceneNode Node, System.Numerics.Vector3 Before, System.Numerics.Vector3 After)> entries) => _entries = entries;
 
     public string Label => _entries.Count == 1 ? $"Resize {_entries[0].Node.Label}" : $"Resize {_entries.Count} boxes";
+
+    public IReadOnlyList<ulong> AffectedNodes => _entries.Select(e => e.Node.Id).ToList();
 
     public void Undo(ViewportSession session)
     {

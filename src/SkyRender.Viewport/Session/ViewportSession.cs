@@ -37,7 +37,8 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
     internal ViewportSession(GlRenderer renderer, bool ownsRenderer, bool sceneGraph,
         InputOptions input, ViewOptions view, bool debugDraw, DebugDrawOptions debugOptions,
-        bool selection, SelectionOptions selectionOptions)
+        bool selection, SelectionOptions selectionOptions,
+        Action<Action>? hostDispatcher = null, Host.ICellSceneSource? cellSource = null)
     {
         _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
         _ownsRenderer = ownsRenderer;
@@ -63,6 +64,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             renderer.Overlays.Add(Debug);
         }
         Input = input.Create();
+        Host = new Host.ViewportEditorApi(this, hostDispatcher, cellSource);
     }
 
     /// <summary>Builds a session around a renderer the host created, initialized and keeps
@@ -97,6 +99,21 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// <summary>The node under the pointer, or null. Only updated when the selection
     /// feature is on and <see cref="SelectionOptions.HoverEnabled"/> is set.</summary>
     public SceneNode? Hovered => Selection?.Hovered is { } id ? Scene?.Find(id) : null;
+
+    /// <summary>The host-facing editor API over this session: commands, queries and events
+    /// an IDE host consumes, addressed by record keys. Configure the event dispatch thread
+    /// and the cell backend through the builder's <c>WithHostDispatcher</c> /
+    /// <c>WithCellSource</c>.</summary>
+    public Host.ViewportEditorApi Host { get; }
+
+    /// <summary>The viewport size the last <see cref="Update"/> ran with (queries like the
+    /// host API's pick read it).</summary>
+    public int ViewportWidth { get; private set; }
+    public int ViewportHeight { get; private set; }
+
+    /// <summary>Fired at the end of every <see cref="Update"/> with the frame's delta time —
+    /// the hook a per-frame consumer (the host API's throttled camera sync) runs on.</summary>
+    public event Action<float>? Updated;
 
     /// <summary>Raised when the selection changes, on the GL thread.</summary>
     public event Action<SelectionChangedEventArgs>? SelectionChanged;
@@ -182,12 +199,18 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     }
 
     /// <summary>Records a completed editing action (a new action clears the redo stack, as
-    /// every undo system does).</summary>
-    private void PushEdit(IViewportEdit edit)
+    /// every undo system does) and tells the host API's <see cref="Host"/> about it, so an
+    /// IDE keeps its dirty tracking in step.</summary>
+    internal void PushEdit(IViewportEdit edit)
     {
         _undoStack.Add(edit);
         _redoStack.Clear();
+        EditCommitted?.Invoke(edit.Label, edit.AffectedNodes);
     }
+
+    /// <summary>An editing action was committed: its label and the affected node ids (the
+    /// host API maps them to record keys for <see cref="Host.ViewportEditorApi.EditCommitted"/>).</summary>
+    public event Action<string, IReadOnlyList<ulong>>? EditCommitted;
 
     private sealed class GizmoDrag
     {
@@ -657,6 +680,8 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// records one-shot action triggers. Call before <see cref="Render"/>.</summary>
     public void Update(float dt, int viewportWidth, int viewportHeight)
     {
+        ViewportWidth = viewportWidth;
+        ViewportHeight = viewportHeight;
         while (_commands.TryDequeue(out var command))
         {
             try { command(new ViewportFrame(_renderer, Scene, Camera, Debug)); }
@@ -760,6 +785,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
         Debug?.Update(dt);
         _input.EndFrame();
+        Updated?.Invoke(dt);
     }
 
     /// <summary>True once per press of a one-shot action (e.g. <see cref="ViewportAction.Reframe"/>);

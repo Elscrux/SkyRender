@@ -18,6 +18,8 @@ public sealed class ViewportSessionBuilder
     private DebugDrawOptions _debugOptions = new();
     private bool _selection;
     private SelectionOptions _selectionOptions = new();
+    private Action<Action>? _hostDispatcher;
+    private Host.ICellSceneSource? _cellSource;
 
     internal ViewportSessionBuilder(GlRenderer renderer, bool ownsRenderer)
     {
@@ -101,6 +103,25 @@ public sealed class ViewportSessionBuilder
         return this;
     }
 
+    /// <summary>Sets where the host API's events are raised. The session fires them on the
+    /// GL thread; a UI host passes a dispatcher that hops to its UI thread (the Avalonia
+    /// demo posts to its control). Null (default) raises events inline on the GL thread.</summary>
+    public ViewportSessionBuilder WithHostDispatcher(Action<Action>? dispatcher)
+    {
+        _hostDispatcher = dispatcher;
+        return this;
+    }
+
+    /// <summary>Sets the host's cell-streaming backend, which the host API's cell commands
+    /// and <c>GoToReference</c>'s cell lookup route through. The library's viewport knows
+    /// nodes, not cells — the installer (the demos' cell walk) is the reference
+    /// implementation.</summary>
+    public ViewportSessionBuilder WithCellSource(Host.ICellSceneSource? cellSource)
+    {
+        _cellSource = cellSource;
+        return this;
+    }
+
     /// <summary>Validates the feature dependencies and builds the session.</summary>
     public ViewportSession Build()
     {
@@ -108,6 +129,6 @@ public sealed class ViewportSessionBuilder
         // no off switch yet — the rule is enforced here so a future WithoutInput fails loudly
         // here instead of silently breaking the camera.
         return new ViewportSession(_renderer, _ownsRenderer, _sceneGraph, _input, _view, _debugDraw, _debugOptions,
-            _selection, _selectionOptions);
+            _selection, _selectionOptions, _hostDispatcher, _cellSource);
     }
 }

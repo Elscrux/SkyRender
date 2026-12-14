@@ -68,11 +68,14 @@ public sealed class SceneNode
 
     /// <summary>Stable, host-assigned identity.</summary>
     public ulong Id { get; }
-    /// <summary>Editor ID or base label, for UI and logs.</summary>
-    public string Label { get; }
+    /// <summary>Editor ID or base label, for UI and logs. Renamed through
+    /// <see cref="SceneGraph.SetNodeLabel"/>.</summary>
+    public string Label { get; private set; }
     public NodeKind Kind { get; }
     /// <summary>Host payload (a Mutagen record, a view-model object, ...). Never read by the renderer.</summary>
     public object? Tag { get; set; }
+
+    internal void Rename(string label) => Label = label;
 
     /// <summary>Whether picking and hover may return this node. The selection feature's
     /// kind filter (<see cref="Selection.SelectionOptions.SelectableKinds"/>) applies on
@@ -233,6 +236,15 @@ public sealed class SceneGraph
         node.Detach();
         NodeChanged?.Invoke(new NodeChangedEventArgs(node, NodeChangeKind.Removed));
         return true;
+    }
+
+    /// <summary>Renames a node (an external change renamed the record). Fires nothing —
+    /// the label rides along on the next state event the node fires, and the host API's
+    /// state sync reads it back there.</summary>
+    public void SetNodeLabel(ulong id, string label)
+    {
+        if (!_nodes.TryGetValue(id, out var node)) return;
+        node.Rename(label);
     }
 
     /// <summary>Puts a previously removed node back (an undo of a delete). The caller must
