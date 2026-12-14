@@ -168,11 +168,11 @@ internal sealed class CellWalk
                 // unpickable unless the marker toggle is on.
                 if (baseRec is IModeledGetter markerModeled && markerModeled.Model?.File.GivenPath is { Length: > 0 } markerModel)
                 {
-                    scene.Models.Add(new PlacedModel(MeshPath(markerModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                    scene.Models.Add(new PlacedModel(MeshPath(markerModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled, Key: r.Key));
                 }
                 else if (MarkerFallbackModel(baseRec) is { } markerFallback)
                 {
-                    scene.Models.Add(new PlacedModel(MeshPath(markerFallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                    scene.Models.Add(new PlacedModel(MeshPath(markerFallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled, Key: r.Key));
                 } else
                 {
                     scene.Markers.Add(new PlacedMarker(label, r.Position, r.Rotation, disabled));
@@ -198,7 +198,7 @@ internal sealed class CellWalk
                     // character pipeline owns those, not a marker or an error box).
                     if (NpcVisual(baseRec) is { } npcVisual)
                         scene.Models.Add(new PlacedModel(npcVisual.Model, r.Position, r.Rotation, r.Scale,
-                            label, null, IsMarker: npcVisual.IsMarker, InitiallyDisabled: disabled));
+                            label, null, IsMarker: npcVisual.IsMarker, InitiallyDisabled: disabled, Key: r.Key));
                     continue;
                 }
                 // A placed texture set (a decal): the game projects the set's diffuse onto the
@@ -220,16 +220,16 @@ internal sealed class CellWalk
                 if (baseRec is IArmorGetter armor)
                 {
                     if (armor.WorldModel?.Male?.Model?.File.GivenPath is { Length: > 0 } maleModel) {
-                        scene.Models.Add(new PlacedModel(MeshPath(maleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                        scene.Models.Add(new PlacedModel(MeshPath(maleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled, Key: r.Key));
                         continue;
                     } else if (armor.WorldModel?.Female?.Model?.File.GivenPath is { Length: > 0 } femaleModel) {
-                        scene.Models.Add(new PlacedModel(MeshPath(femaleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                        scene.Models.Add(new PlacedModel(MeshPath(femaleModel), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled, Key: r.Key));
                         continue;
                     }
                 }
 
                 var fallback = MarkerFallbackModel(baseRec) ?? @"meshes\marker_error.nif";
-                scene.Models.Add(new PlacedModel(MeshPath(fallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled));
+                scene.Models.Add(new PlacedModel(MeshPath(fallback), r.Position, r.Rotation, r.Scale, label, null, IsMarker: true, InitiallyDisabled: disabled, Key: r.Key));
                 continue;
             }
             ProjectedCover? cover = null;
@@ -239,7 +239,7 @@ internal sealed class CellWalk
                     coverCache[stat.Material.FormKey] = cover = Cover(stat.Material.FormKey);
             }
             scene.Models.Add(new PlacedModel(MeshPath(model), r.Position, r.Rotation, r.Scale,
-                baseRec.EditorID ?? baseRec.FormKey.ToString(), cover, InitiallyDisabled: disabled));
+                baseRec.EditorID ?? baseRec.FormKey.ToString(), cover, InitiallyDisabled: disabled, Key: r.Key));
         }
 
         if (target.IsInterior)

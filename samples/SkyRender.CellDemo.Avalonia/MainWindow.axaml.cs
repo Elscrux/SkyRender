@@ -10,6 +10,8 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Mutagen.Bethesda.Plugins;
 using SkyRender.CellDemo;
+using SkyRender.Viewport.Host;
+using SkyRender.Viewport.Session;
 
 namespace SkyRender.CellDemo.Avalonia;
 
@@ -181,11 +183,144 @@ public partial class MainWindow : Window
         viewport.Overlay += text => Overlay.Text = text;
         viewport.TeleportActivated += NavigateToTeleport;
         viewport.SessionReady += session => Dispatcher.UIThread.Post(() =>
-            KeybindGuide.Text = string.Join('\n', session.Keybinds().Select(r => $"{r.Action}: {r.Keys}")));
+        {
+            KeybindGuide.Text = string.Join('\n', session.Keybinds().Select(r => $"{r.Action}: {r.Keys}"));
+            WireHost(session);
+        });
         ViewportHost.Children.Add(viewport);
     }
 
     private System.Numerics.Vector3? _pendingFocus;
+
+    // ---- host API mock-up ----
+    // The demo stands in for an IDE host: it mirrors the viewport's selection and reference
+    // state from the facade's events (what a real host writes back into its records), and
+    // pushes external edits back in through UpdateReference. The state cache is the
+    // stand-in for the IDE's record store.
+
+    private ViewportSession? _viewportSession;
+    private readonly Dictionary<RecordKey, ReferenceState> _stateCache = new();
+    private readonly List<RecordKey> _selection = new();
+    private DateTime _lastCameraLog;
+
+    /// <summary>Wires the facade's events into the demo's event log and state mirror. Runs
+    /// on the UI thread (the host dispatcher marshals the events here).</summary>
+    private void WireHost(ViewportSession session)
+    {
+        _viewportSession = session;
+        _stateCache.Clear();
+        _selection.Clear();
+        EventLog.Items.Clear();
+        var host = session.Host;
+        host.SelectionChanged += s =>
+        {
+            _selection.Clear();
+            _selection.AddRange(s.References);
+            LogEvent("select: " + (s.References.Count == 0 ? "none" : string.Join(", ", s.References)));
+        };
+        host.ReferenceChanged += e =>
+        {
+            _stateCache[e.Reference] = e.State;
+            LogEvent($"{(e.Source == ChangeSource.ViewportEdit ? "viewport" : "external ")}: {e.Reference} {Describe(e.State)}");
+        };
+        host.ReferenceRemoved += key =>
+        {
+            _stateCache.Remove(key);
+            LogEvent("removed: " + key);
+        };
+        host.EditCommitted += e => LogEvent($"edit: {e.Label} ({e.References.Count} ref(s))");
+        host.CameraMoved += c =>
+        {
+            if ((DateTime.UtcNow - _lastCameraLog).TotalSeconds < 1) return;
+            _lastCameraLog = DateTime.UtcNow;
+            LogEvent($"camera eye=({c.Eye.X:0},{c.Eye.Y:0},{c.Eye.Z:0}) fov={c.FieldOfViewDegrees:0}");
+        };
+        host.CommandError += ex => LogEvent("error: " + ex.Message);
+        LogEvent("host ready");
+    }
+
+    private static string Describe(ReferenceState state) =>
+        $"pos=({state.Position.X:0},{state.Position.Y:0},{state.Position.Z:0}) scale={state.Scale:0.00} enabled={state.Enabled}";
+
+    private void LogEvent(string line)
+    {
+        EventLog.Items.Insert(0, $"{DateTime.Now:HH:mm:ss}  {line}");
+        while (EventLog.Items.Count > 200) EventLog.Items.RemoveAt(EventLog.Items.Count - 1);
+    }
+
+    private RecordKey? FirstSelected()
+    {
+        if (_viewportSession is null) { LogEvent("no viewport yet"); return null; }
+        if (_selection.Count == 0) { LogEvent("nothing selected"); return null; }
+        return _selection[0];
+    }
+
+    private void GoTo_KeyDown(object? sender, global::Avalonia.Input.KeyEventArgs e)
+    {
+        if (e.Key == global::Avalonia.Input.Key.Enter) GoTo();
+    }
+
+    private void GoTo_Click(object? sender, RoutedEventArgs e) => GoTo();
+
+    private void GoTo()
+    {
+        if (_viewportSession is not { } session) { LogEvent("no viewport yet"); return; }
+        var text = GoToBox.Text?.Trim() ?? "";
+        RecordKey key;
+        try { key = RecordKey.Parse(text); }
+        catch (Exception ex) { LogEvent("bad key '" + text + "': " + ex.Message); return; }
+        if (!_stateCache.ContainsKey(key))
+        {
+            LogEvent($"{key}: not in the loaded scene (loading a cell from the API comes later)");
+            return;
+        }
+        session.Host.GoToReference(key);
+        LogEvent("go to " + key);
+    }
+
+    private void Hide_Click(object? sender, RoutedEventArgs e)
+    {
+        if (FirstSelected() is not { } key || _viewportSession is not { } session) return;
+        session.Host.Hide(key);
+    }
+
+    private void Unhide_Click(object? sender, RoutedEventArgs e)
+    {
+        if (FirstSelected() is not { } key || _viewportSession is not { } session) return;
+        session.Host.Unhide(key);
+    }
+
+    private void Delete_Click(object? sender, RoutedEventArgs e)
+    {
+        if (FirstSelected() is not { } key || _viewportSession is not { } session) return;
+        session.Host.Delete(key);
+    }
+
+    private void Undo_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_viewportSession is not { } session) return;
+        session.Host.Undo();
+    }
+
+    /// <summary>The IDE edited the record outside the viewport: push the complete new state
+    /// in. The facade applies it and echoes it back as an ExternalUpdate event.</summary>
+    private void ExternalMove_Click(object? sender, RoutedEventArgs e)
+    {
+        if (FirstSelected() is not { } key || _viewportSession is not { } session) return;
+        if (!_stateCache.TryGetValue(key, out var state)) { LogEvent("no state for " + key); return; }
+        session.Host.UpdateReference(key, state with
+        {
+            Position = state.Position with { Y = state.Position.Y + 50 },
+        });
+    }
+
+    private void ExternalToggle_Click(object? sender, RoutedEventArgs e)
+    {
+        if (FirstSelected() is not { } key || _viewportSession is not { } session) return;
+        if (!_stateCache.TryGetValue(key, out var state)) { LogEvent("no state for " + key); return; }
+        session.Host.UpdateReference(key, state with { Enabled = !state.Enabled });
+    }
+
 
     /// <summary>Navigates to a teleport marker's source cell and frames its door. Runs on the
     /// GL thread (the session raises the event there); the cell switch marshals to the UI

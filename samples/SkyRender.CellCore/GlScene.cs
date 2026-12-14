@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Mutagen.Bethesda.Plugins;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 using SkyRender.World;
@@ -38,17 +39,20 @@ internal sealed class GlScene : IDisposable
     private GlDistantLod? _lod;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
+    private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
     private bool _disposed;
 
     public GlScene(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver, IRenderLogger log, PreparedScene scene,
         GlTextureManager? sharedTextures = null, bool applyEnvironment = true,
-        SceneGraph? graph = null, ulong idBase = 0)
+        SceneGraph? graph = null, ulong idBase = 0,
+        Action<SceneNode, FormKey?>? referenceInstalled = null)
     {
         _renderer = renderer;
         _resolver = resolver;
         _log = log;
         _graph = graph;
         _idBase = idBase;
+        _referenceInstalled = referenceInstalled;
         Scene = scene;
         // An undo of a delete restores trigger nodes (Added); their box-rebuild
         // subscription died with the node's detach, so re-attach it here.
@@ -316,6 +320,7 @@ internal sealed class GlScene : IDisposable
         if (shapes.Count > 0 && AddNode(placed.IsMarker ? NodeKind.Marker : NodeKind.Model,
                 placed.BaseLabel, (uint)modelIndex) is { } node)
         {
+            _referenceInstalled?.Invoke(node, placed.Key);
             foreach (var (mesh, shapeName, pickable) in shapes)
                 node.AddShape(mesh, shapeName).Pickable = pickable;
             // The node's placement: what the gizmo edits and the host reads back. The model's

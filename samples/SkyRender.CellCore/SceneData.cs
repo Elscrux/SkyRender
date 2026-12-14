@@ -21,7 +21,8 @@ internal sealed record ProjectedCover(float FalloffScale, float FalloffBias, flo
 /// meshes carry <see cref="GlMesh.IsInitiallyDisabled"/> — hidden and unpickable unless the
 /// renderer's ShowDisabledRefs toggle is on.</summary>
 internal sealed record PlacedModel(string ModelPath, Vector3 Position, Vector3 Rotation, float Scale,
-    string BaseLabel, ProjectedCover? Cover, bool IsMarker = false, bool InitiallyDisabled = false);
+    string BaseLabel, ProjectedCover? Cover, bool IsMarker = false, bool InitiallyDisabled = false,
+    FormKey? Key = null);
 
 /// <summary>One placed reference flagged as an editor marker whose base has no model
 /// (COCMarkerHeading and friends): a transform and a marker type. The Creation Kit draws

@@ -62,6 +62,33 @@
                             </ListBox>
                         </DockPanel>
                     </TabItem>
+                    <TabItem Header="Host API">
+                        <DockPanel Margin="4">
+                            <StackPanel DockPanel.Dock="Top" Spacing="5">
+                                <TextBlock FontWeight="SemiBold" Text="Go to reference" />
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBox x:Name="GoToBox" Width="196" PlaceholderText="Skyrim.esm:0x0A7AE0"
+                                             KeyDown="GoTo_KeyDown" />
+                                    <Button Click="GoTo_Click">Go</Button>
+                                </StackPanel>
+                                <TextBlock FontWeight="SemiBold" Margin="0,6,0,0" Text="Selection" />
+                                <UniformGrid Columns="2">
+                                    <Button Margin="0,0,2,2" Click="Hide_Click">Hide</Button>
+                                    <Button Margin="2,0,0,2" Click="Unhide_Click">Unhide</Button>
+                                    <Button Margin="0,2,2,0" Click="Delete_Click">Delete</Button>
+                                    <Button Margin="2,2,0,0" Click="Undo_Click">Undo</Button>
+                                </UniformGrid>
+                                <TextBlock FontWeight="SemiBold" Margin="0,6,0,0" Text="External edit (IDE side)" />
+                                <Button HorizontalAlignment="Stretch" Click="ExternalMove_Click">Move selected +Y 50</Button>
+                                <Button HorizontalAlignment="Stretch" Click="ExternalToggle_Click">Toggle enabled</Button>
+                            </StackPanel>
+                            <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                <TextBlock DockPanel.Dock="Top" FontWeight="SemiBold" Text="Events" />
+                                <ListBox x:Name="EventLog" Height="230" FontSize="11" FontFamily="Consolas"
+                                         Background="#101018" Foreground="#C8C8D4" />
+                            </DockPanel>
+                        </DockPanel>
+                    </TabItem>
                 </TabControl>
             </DockPanel>
         </Border>

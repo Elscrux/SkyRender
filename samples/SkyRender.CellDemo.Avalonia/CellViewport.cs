@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Mutagen.Bethesda.Plugins;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
 using SkyRender.Avalonia;
+using SkyRender.Viewport.Host;
 using SkyRender.Viewport.Input;
+using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
 using SkyRender.World;
 
@@ -94,9 +97,11 @@ internal sealed class CellViewport : SkyRenderGlControl
 
         // The session owns the input mapping and the navigation; the control only forwards
         // events. The scene graph tracks what the cells install; debug draw stays available
-        // for probes.
+        // for probes. The host dispatcher marshals the session's host events to the UI
+        // thread, so the window can log them straight away.
         _viewport = ViewportSession.Wrap(_renderer)
             .WithSceneGraph()
+            .WithHostDispatcher(action => Dispatcher.UIThread.Post(action))
             .WithSelection(options => options with
             {
 
@@ -120,10 +125,19 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
+        // Every placed reference the cells install registers under its FormKey, so the
+        // host API can address it ("Skyrim.esm:0x0A7AE0" → node).
+        void RegisterReference(SceneNode node, FormKey? key)
+        {
+            if (key is not { } k) return;
+            _viewport!.Host.RegisterReference(new RecordKey(k.ModKey.FileName, k.ID), node.Id);
+        }
+
         if (_session.Stream && _session.Start.World is { } world)
         {
             _streamer = new CellStreamer(_renderer, _session.Game, _session.Assets, _session.Resolver,
-                _session.Log, _session.Loader, world, _session.StreamRadius, _viewport.Scene);
+                _session.Log, _session.Loader, world, _session.StreamRadius, _viewport.Scene,
+                referenceInstalled: RegisterReference);
             _streamer.Start(_session.Start.Cell);
         }
         else
