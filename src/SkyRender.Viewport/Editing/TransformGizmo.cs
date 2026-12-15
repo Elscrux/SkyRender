@@ -71,7 +71,7 @@ public sealed class TransformGizmo
     /// one size on screen even when the camera orbits an anchor away from the pivot — the
     /// distance to the pivot then swings with the orbit angle while the depth barely moves,
     /// and a distance-sized gizmo visibly breathes.</summary>
-    public float AxisLengthPx { get; set; } = 240f;
+    public float AxisLengthPx { get; set; } = 200f;
     /// <summary>How close (as a fraction of the axis length) the pointer ray must pass to an
     /// axis to grab it.</summary>
     public float PickRadiusFraction { get; set; } = 0.194f;
