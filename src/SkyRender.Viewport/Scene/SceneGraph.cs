@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using SkyRender;
 namespace SkyRender.Viewport.Scene;
 
 /// <summary>What kind of thing a scene node represents. The scene graph is a bookkeeping layer
@@ -110,6 +111,67 @@ public sealed class SceneNode
     /// attaches one when the node's model carries NIF animation clips.</summary>
     public SkyRender.Viewport.Animation.IAnimationPlayer? Player { get; set; }
 
+    private List<NifAnimationClip>? _animations;
+
+    /// <summary>The NIF animation clips the model carries (the installer sets them from the
+    /// parsed NIF; see <see cref="SetAnimations"/>). Empty for a model without animation.</summary>
+    public IReadOnlyList<NifAnimationClip> Animations => _animations ?? [];
+
+    /// <summary>The clip currently playing, or null (none attached, or stopped).</summary>
+    public string? CurrentAnimation { get; private set; }
+
+    /// <summary>Installs the model's parsed animation clips (the installer calls this as it
+    /// installs the node's shapes, after setting each shape's
+    /// <see cref="SceneShape.AnimationChain"/>). Replaces any previous list; the current
+    /// animation keeps playing.</summary>
+    public void SetAnimations(IReadOnlyList<NifAnimationClip> clips) =>
+        _animations = clips?.ToList();
+
+    /// <summary>Plays the named clip on this node: the shapes whose animation chain the clip
+    /// animates become the player's targets and move with their own chain's delta; shapes
+    /// the clip does not reach stay put. Stops the current animation first. False when the
+    /// node has no clip of that name or the clip animates none of the node's chains (the
+    /// previous animation is stopped either way). <paramref name="clipName"/> null stops
+    /// the current animation and always returns true. GL thread (it writes the shapes'
+    /// mesh transforms); a host thread validates with <see cref="CanPlay"/> and posts.</summary>
+    public bool PlayAnimation(string? clipName)
+    {
+        StopAnimation();
+        if (clipName is null) return true;
+        if (FindTargets(clipName) is not { } targets) return false;
+        Player = new SkyRender.Viewport.Animation.NodeAnimation(targets.Clip, targets.Targets);
+        CurrentAnimation = targets.Clip.Name;
+        return true;
+    }
+
+    /// <summary>Whether <see cref="PlayAnimation"/> would accept the clip: it exists on this
+    /// node and animates one of its chains. A pure check — safe from a host thread to
+    /// validate before posting the play.</summary>
+    public bool CanPlay(string? clipName) =>
+        clipName is not null && FindTargets(clipName) is not null;
+
+    private (NifAnimationClip Clip, List<(SceneShape Shape, IReadOnlyList<(string Name, NifNodePose Pose)> Chain)> Targets)? FindTargets(string clipName)
+    {
+        var clip = _animations?.FirstOrDefault(c =>
+            string.Equals(c.Name, clipName, StringComparison.OrdinalIgnoreCase));
+        if (clip is null) return null;
+        var targets = _shapes
+            .Where(s => s.AnimationChain is { } chain && clip.Tracks.Any(t =>
+                chain.Any(n => string.Equals(n.Name, t.NodeName, StringComparison.OrdinalIgnoreCase))))
+            .Select(s => (s, s.AnimationChain!))
+            .ToList();
+        return targets.Count == 0 ? null : (clip, targets);
+    }
+
+    /// <summary>Stops the current animation and clears its shape deltas (the shapes snap
+    /// back to the node's placement).</summary>
+    public void StopAnimation()
+    {
+        (Player as SkyRender.Viewport.Animation.NodeAnimation)?.Stop();
+        Player = null;
+        CurrentAnimation = null;
+    }
+
     private void ReapplyTransform()
     {
         Transform = SkyRender.World.ReferencePlacement.ModelTransform(
@@ -213,6 +275,11 @@ public sealed class SceneShape
 
     /// <summary>The node drawing this shape (set by <see cref="SceneNode.AddShape"/>).</summary>
     internal SceneNode? Node { get; set; }
+
+    /// <summary>The shape's ancestor chain from the NIF (root first, each node's static
+    /// pose), which an animation player composes this shape's delta against. The installer
+    /// sets it from the built mesh; null for a shape without a chain (a static prop).</summary>
+    public IReadOnlyList<(string Name, NifNodePose Pose)>? AnimationChain { get; set; }
 
     /// <summary>Whether picking and hover may hit this shape. False for shapes that render
     /// but must not disturb selection — the installer sets this on a model's effect-shader

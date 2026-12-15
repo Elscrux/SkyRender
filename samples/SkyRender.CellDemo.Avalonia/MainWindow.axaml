@@ -1,11 +1,12 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:demo="using:SkyRender.CellDemo"
+        xmlns:local="using:SkyRender.CellDemo.Avalonia"
         x:Class="SkyRender.CellDemo.Avalonia.MainWindow"
         Title="SkyRender Cell Demo (Avalonia)"
         Width="1280" Height="760"
         Background="#101018">
-    <Grid ColumnDefinitions="290,*">
+    <Grid ColumnDefinitions="290,*,550">
         <Border Grid.Column="0" Padding="10" Background="#181820">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Spacing="5">
@@ -90,6 +91,61 @@
                         </DockPanel>
                     </TabItem>
                 </TabControl>
+            </DockPanel>
+        </Border>
+        <Border Grid.Column="2" Padding="10" Background="#181820">
+            <!-- The inspector is bound to InspectorViewModel (set as this panel's
+                 DataContext in code-behind): the view model applies the live state and the
+                 two-way bindings push the user's edits back through it. -->
+            <DockPanel x:Name="InspectorRoot" x:DataType="local:InspectorViewModel">
+                <StackPanel DockPanel.Dock="Top" Spacing="5">
+                    <TextBlock FontWeight="SemiBold" Text="Inspector" />
+                    <TextBlock FontSize="11" FontFamily="Consolas" Foreground="#A8A8B4"
+                               TextWrapping="Wrap" Text="{Binding KeyText}" />
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="0,8,0,0" Spacing="5"
+                            IsEnabled="{Binding HasTarget}">
+                    <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Label" />
+                    <TextBox Text="{Binding Label}" />
+                    <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Position (world units)" />
+                    <UniformGrid Columns="3">
+                        <NumericUpDown Margin="0,0,2,0" Increment="10" FormatString="0.##" Value="{Binding PositionX}" />
+                        <NumericUpDown Margin="2,0,2,0" Increment="10" FormatString="0.##" Value="{Binding PositionY}" />
+                        <NumericUpDown Margin="2,0,0,0" Increment="10" FormatString="0.##" Value="{Binding PositionZ}" />
+                    </UniformGrid>
+                    <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Rotation (degrees)" />
+                    <UniformGrid Columns="3">
+                        <NumericUpDown Margin="0,0,2,0" Increment="5" FormatString="0.##" Value="{Binding RotationX}" />
+                        <NumericUpDown Margin="2,0,2,0" Increment="5" FormatString="0.##" Value="{Binding RotationY}" />
+                        <NumericUpDown Margin="2,0,0,0" Increment="5" FormatString="0.##" Value="{Binding RotationZ}" />
+                    </UniformGrid>
+                    <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Scale" />
+                    <NumericUpDown Increment="0.1" Minimum="0.001" FormatString="0.##" Value="{Binding Scale}" />
+                    <CheckBox Content="Enabled at start" IsChecked="{Binding Enabled}" />
+                    <!-- Trigger boxes only: the reference's XPRM half extents, editable like
+                         every other field (the API pushes them through SetBounds and the box
+                         rebuilds). Hidden for references without an editable box. -->
+                    <StackPanel IsVisible="{Binding BoundsVisible}" Spacing="5">
+                        <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Bounds (half extents)" />
+                        <UniformGrid Columns="3">
+                            <NumericUpDown Margin="0,0,2,0" Increment="1" Minimum="0.01" FormatString="0.##" Value="{Binding BoundsX}" />
+                            <NumericUpDown Margin="2,0,2,0" Increment="1" Minimum="0.01" FormatString="0.##" Value="{Binding BoundsY}" />
+                            <NumericUpDown Margin="2,0,0,0" Increment="1" Minimum="0.01" FormatString="0.##" Value="{Binding BoundsZ}" />
+                        </UniformGrid>
+                    </StackPanel>
+                    <StackPanel IsVisible="{Binding !!Animations.Count}">
+                        <Separator Margin="0,4" />
+                        <TextBlock FontSize="11" Foreground="#A8A8B4" Text="Animation" />
+                        <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Animations}"
+                                  SelectedItem="{Binding SelectedAnimation}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Click="InspectorPlay_Click" Padding="10,2">Play</Button>
+                            <Button Click="InspectorStop_Click" Padding="10,2">Stop</Button>
+                            <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="#A8A8B4"
+                                       Text="{Binding CurrentAnimation}" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
             </DockPanel>
         </Border>
         <Panel Grid.Column="1">

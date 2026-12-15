@@ -373,6 +373,38 @@ public sealed class ViewportEditorApi
 
     public void ApplyViewOptions(ViewOptions options) => _session.Post(_ => _session.ApplyView(options));
 
+    // ---- animation ----
+
+    /// <summary>The NIF animation clips the reference's model carries — the names a host can
+    /// pass to <see cref="PlayAnimation"/>. Empty for a reference without animation or an
+    /// unknown key.</summary>
+    public IReadOnlyList<string> GetAnimations(RecordKey reference)
+    {
+        if (NodeOf(reference) is not { } nodeId || _session.Scene?.Find(nodeId) is not { } node) return [];
+        return node.Animations.Select(c => c.Name).ToList();
+    }
+
+    /// <summary>The clip currently playing on the reference, or null (none, or stopped).</summary>
+    public string? GetCurrentAnimation(RecordKey reference)
+    {
+        if (NodeOf(reference) is not { } nodeId || _session.Scene?.Find(nodeId) is not { } node) return null;
+        return node.CurrentAnimation;
+    }
+
+    /// <summary>Plays the named clip on the reference: the shapes its animated nodes carry
+    /// move with their own chain's delta, the rest of the model stays put. False when the
+    /// reference is unknown, carries no clip of that name, or the clip animates none of its
+    /// chains. <paramref name="clipName"/> null stops the current animation and returns
+    /// true. The play itself is posted to the GL thread; the bool is the synchronous
+    /// validation.</summary>
+    public bool PlayAnimation(RecordKey reference, string? clipName)
+    {
+        if (NodeOf(reference) is not { } nodeId || _session.Scene?.Find(nodeId) is not { } node) return false;
+        if (clipName is not null && !node.CanPlay(clipName)) return false;
+        _session.Post(_ => _session.Scene?.Find(nodeId)?.PlayAnimation(clipName));
+        return true;
+    }
+
     // ---- input ----
 
     /// <summary>Replaces an action's bindings with one binding (the host's rebind UI).
@@ -501,6 +533,15 @@ public sealed class ViewportEditorApi
         camera.Target = sphereCenter;
         float fit = radius / MathF.Max(MathF.Tan(MathHelper.DegreesToRadians(camera.FieldOfView) * 0.5f), 1e-3f);
         camera.Distance = Math.Clamp(fit * 1.2f + radius * 0.2f, camera.MinDistance, camera.MaxDistance);
+    }
+
+    /// <summary>The reference's current state as the viewport holds it (the node's label,
+    /// placement and bounds, the enabled flag). Null for an unknown key. What an inspector
+    /// reads before the first <see cref="ReferenceChanged"/> event arrives.</summary>
+    public ReferenceState? GetReferenceState(RecordKey reference)
+    {
+        if (NodeOf(reference) is not { } nodeId || _session.Scene?.Find(nodeId) is not { } node) return null;
+        return StateOf(node);
     }
 
     private ReferenceState StateOf(SceneNode node)

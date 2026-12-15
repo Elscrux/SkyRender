@@ -154,7 +154,7 @@ internal sealed class CellWalk
             if (r.TriggerHalfExtents is { } halfExtents)
             {
                 scene.Triggers.Add(new PlacedTrigger(r.Position, r.Rotation, halfExtents,
-                    r.TriggerColor ?? Vector3.One, label, disabled));
+                    r.TriggerColor ?? Vector3.One, label, disabled, r.Key));
             }
             // If not a trigger but a marker, draw the marker's model
             else if ((baseRec.MajorRecordFlagsRaw & IsMarkerFlag) != 0)

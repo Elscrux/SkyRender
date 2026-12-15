@@ -32,6 +32,14 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _log.Attach(action => Dispatcher.UIThread.Post(action), line => Overlay.Text = line is { Length: > 160 } ? line[..160] : line);
+        // The inspector is bound, not shuffled from code: the view model holds the fields,
+        // the XAML binds them two-way, and an edit asks for a push through the host API.
+        InspectorRoot.DataContext = _inspector;
+        _inspector.EditRequested += state =>
+        {
+            if (_viewportSession is { } session && _inspectedKey is { } key)
+                session.Host.UpdateReference(key, state);
+        };
         StreamBox.IsChecked = _options.Stream;
         RadiusBox.SelectedItem = RadiusBox.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(item => item.Content?.ToString() == _options.StreamRadius.ToString()) ?? RadiusBox.Items[2];
@@ -202,6 +210,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<RecordKey, ReferenceState> _stateCache = new();
     private readonly List<RecordKey> _selection = new();
     private DateTime _lastCameraLog;
+    private RecordKey? _inspectedKey;
+    private readonly InspectorViewModel _inspector = new();
 
     /// <summary>Wires the facade's events into the demo's event log and state mirror. Runs
     /// on the UI thread (the host dispatcher marshals the events here).</summary>
@@ -217,16 +227,19 @@ public partial class MainWindow : Window
             _selection.Clear();
             _selection.AddRange(s.References);
             LogEvent("select: " + (s.References.Count == 0 ? "none" : string.Join(", ", s.References)));
+            RefreshInspector();
         };
         host.ReferenceChanged += e =>
         {
             _stateCache[e.Reference] = e.State;
             LogEvent($"{(e.Source == ChangeSource.ViewportEdit ? "viewport" : "external ")}: {e.Reference} {Describe(e.State)}");
+            if (e.Reference.Equals(_inspectedKey)) RefreshInspector();
         };
         host.ReferenceRemoved += key =>
         {
             _stateCache.Remove(key);
             LogEvent("removed: " + key);
+            if (key.Equals(_inspectedKey)) RefreshInspector();
         };
         host.EditCommitted += e => LogEvent($"edit: {e.Label} ({e.References.Count} ref(s))");
         host.CameraMoved += c =>
@@ -253,6 +266,54 @@ public partial class MainWindow : Window
         if (_viewportSession is null) { LogEvent("no viewport yet"); return null; }
         if (_selection.Count == 0) { LogEvent("nothing selected"); return null; }
         return _selection[0];
+    }
+
+    // ---- inspector ----
+
+    /// <summary>Fills the inspector's view model from the first selected reference's live
+    /// state. Runs on the UI thread (the host dispatcher marshals the events here): a gizmo
+    /// drag in the viewport fires ReferenceChanged per frame, so the bound fields track the
+    /// renderer in real time. The view model's equality-guarded setters keep the loop
+    /// stable — an echo carrying what was just pushed raises nothing, and a field the user
+    /// has not committed keeps the live value.</summary>
+    private void RefreshInspector()
+    {
+        var host = _viewportSession?.Host;
+        var key = _selection.Count > 0 ? _selection[0] : (RecordKey?)null;
+        _inspectedKey = key;
+        if (host is null || key is null)
+        {
+            _inspector.Update(null);
+            _inspector.ClearAnimations();
+            return;
+        }
+        _inspector.Update(host.GetReferenceState(key.Value), key.Value.ToString());
+        _inspector.SetAnimations(host.GetAnimations(key.Value), host.GetCurrentAnimation(key.Value));
+    }
+
+    private void RefreshAnimations()
+    {
+        if (_viewportSession is null || _inspectedKey is not { } key) return;
+        var host = _viewportSession.Host;
+        _inspector.SetAnimations(host.GetAnimations(key), host.GetCurrentAnimation(key));
+    }
+
+    private void InspectorPlay_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_viewportSession is null || _inspectedKey is not { } key) return;
+        if (_inspector.ChosenAnimation is not string clip) { LogEvent("no clip chosen"); return; }
+        if (_viewportSession.Host.PlayAnimation(key, clip))
+            LogEvent($"play: {clip}");
+        else
+            LogEvent($"cannot play: {clip}");
+        RefreshAnimations();
+    }
+
+    private void InspectorStop_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_viewportSession is null || _inspectedKey is not { } key) return;
+        _viewportSession.Host.PlayAnimation(key, null);
+        RefreshAnimations();
     }
 
     private void GoTo_KeyDown(object? sender, global::Avalonia.Input.KeyEventArgs e)

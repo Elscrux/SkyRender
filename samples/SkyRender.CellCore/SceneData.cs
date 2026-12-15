@@ -33,8 +33,9 @@ internal sealed record PlacedMarker(string Label, Vector3 Position, Vector3 Rota
 
 /// <summary>One placed reference's trigger box (its XPRM primitive): a wireframe box in the
 /// primitive's CK colour, sized by its half extents, drawn while the marker toggle is on.
-/// <see cref="InitiallyDisabled"/>: see <see cref="PlacedModel"/>.</summary>
-internal sealed record PlacedTrigger(Vector3 Position, Vector3 Rotation, Vector3 HalfExtents, Vector3 Color, string Label, bool InitiallyDisabled = false);
+/// <see cref="InitiallyDisabled"/>: see <see cref="PlacedModel"/>. <see cref="Key"/> is the
+/// trigger reference's own FormKey, so the host API can register and address it.</summary>
+internal sealed record PlacedTrigger(Vector3 Position, Vector3 Rotation, Vector3 HalfExtents, Vector3 Color, string Label, bool InitiallyDisabled = false, FormKey? Key = null);
 
 /// <summary>One incoming teleport, read from the game's teleport index: a load door in another
 /// cell whose destination lands in the drawn cell. <see cref="Position"/>/<see cref="Rotation"/>

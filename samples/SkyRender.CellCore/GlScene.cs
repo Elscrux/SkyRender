@@ -42,12 +42,13 @@ internal sealed class GlScene : IDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
     private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
+    private readonly bool _playNifAnimations;
     private bool _disposed;
 
     public GlScene(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver, IRenderLogger log, PreparedScene scene,
         GlTextureManager? sharedTextures = null, bool applyEnvironment = true,
         SceneGraph? graph = null, ulong idBase = 0,
-        Action<SceneNode, FormKey?>? referenceInstalled = null)
+        Action<SceneNode, FormKey?>? referenceInstalled = null, bool playNifAnimations = false)
     {
         _renderer = renderer;
         _resolver = resolver;
@@ -55,6 +56,7 @@ internal sealed class GlScene : IDisposable
         _graph = graph;
         _idBase = idBase;
         _referenceInstalled = referenceInstalled;
+        _playNifAnimations = playNifAnimations;
         Scene = scene;
         // An undo of a delete restores trigger nodes (Added); their box-rebuild
         // subscription died with the node's detach, so re-attach it here.
@@ -323,18 +325,20 @@ internal sealed class GlScene : IDisposable
                 placed.BaseLabel, (uint)modelIndex) is { } node)
         {
             _referenceInstalled?.Invoke(node, placed.Key);
-            var animated = new List<(SceneShape Shape, IReadOnlyList<(string Name, NifNodePose Pose)> Chain)>();
             foreach (var (mesh, shapeName, pickable, built) in shapes)
             {
                 var shape = node.AddShape(mesh, shapeName);
                 shape.Pickable = pickable;
-                if (built.NodeChain is { } chain) animated.Add((shape, chain));
+                if (built.NodeChain is { } chain) shape.AnimationChain = chain;
             }
             // The node's placement: what the gizmo edits and the host reads back. The model's
             // root transform is undone by the placement itself (a placed reference does not
             // take it), so the node stores it for later edits.
             node.SetPlacement(new NodePlacement(placed.Position, placed.Rotation, placed.Scale), model.Root);
-            AttachAnimation(node, model.Clips, animated);
+            // The model's parsed clips are the node's animation list; the view option (or a
+            // host's PlayAnimation call) decides whether one plays.
+            node.SetAnimations(model.Clips);
+            if (_playNifAnimations) node.PlayAnimation(model.Clips.FirstOrDefault()?.Name);
             // A reference that draws nothing but effect shaders (mist, fog, glow) has no
             // pickable shape left: draw a translucent bounds box around the model as its
             // pick handle, the same editor-visual treatment as the marker gizmos. Visible
@@ -351,26 +355,6 @@ internal sealed class GlScene : IDisposable
                     MeshCount++;
                 }
             }
-        }
-    }
-
-    /// <summary>Attaches the model's first playable animation to the node: the first clip
-    /// that animates a node of any captured chain. Each shape whose chain the clip animates
-    /// becomes a target and moves with its own chain's delta; shapes the clip does not
-    /// reach stay put (a NIF animation drives one node's local transform per controlled
-    /// block, so only the geometry under the animated nodes moves). The session advances
-    /// the player each frame. One player per node — a second clip would fight this one
-    /// over the shape deltas.</summary>
-    private static void AttachAnimation(SceneNode node, List<NifAnimationClip> clips,
-        List<(SceneShape Shape, IReadOnlyList<(string Name, NifNodePose Pose)> Chain)> animated)
-    {
-        foreach (var clip in clips)
-        {
-            var targets = animated.Where(a => clip.Tracks.Any(t => a.Chain.Any(n =>
-                string.Equals(n.Name, t.NodeName, StringComparison.OrdinalIgnoreCase)))).ToList();
-            if (targets.Count == 0) continue;
-            node.Player = new NodeAnimation(clip, targets);
-            return;
         }
     }
 
@@ -503,6 +487,10 @@ internal sealed class GlScene : IDisposable
             node.SetBounds(trigger.HalfExtents);
             SubscribeTriggerRebuild(node, mesh,
                 new System.Numerics.Vector4(trigger.Color.X, trigger.Color.Y, trigger.Color.Z, 1f));
+            // The trigger reference registers under its FormKey like a model reference, so
+            // picking the box names the reference and the host API can address it (and edit
+            // its bounds through UpdateReference).
+            _referenceInstalled?.Invoke(node, trigger.Key);
         }
         MeshCount++;
     }

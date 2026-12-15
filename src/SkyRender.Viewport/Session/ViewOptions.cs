@@ -46,6 +46,13 @@ public sealed record ViewOptions
     /// <see cref="ViewportAction.ToggleLighting"/> action flips it.</summary>
     public bool Lighting { get; init; } = true;
 
+    /// <summary>Play each NIF-animated model's first clip as it installs. Default false —
+    /// the game-accurate view (props stand in their rest pose until a host plays a clip).
+    /// Install-time: models already in the scene keep their current animation state; a host
+    /// plays or stops a reference's clips any time through the API's animation section
+    /// (<see cref="Host.ViewportEditorApi.PlayAnimation"/>).</summary>
+    public bool PlayNifAnimations { get; init; }
+
     internal void Apply(GlRenderer renderer)
     {
         renderer.EnableShadows = Shadows;

@@ -57,6 +57,60 @@ public class ViewportHostApiTests
         for (int i = 0; i < frames; i++) session.Update(0.016f, Width, Height);
     }
 
+    // ---- placement round-trip: gizmo rotate, then an inspector-style full-state push ----
+
+    [Theory]
+    [InlineData(0f, 0f, 0f)]
+    [InlineData(0f, 0f, 1.5707f)]
+    [InlineData(0.3f, 0.7f, 2.1f)]
+    [InlineData(-1.2f, 0.4f, -2.8f)]
+    public void RotationQuaternion_ToEulerAngles_RoundTrips(float x, float y, float z)
+    {
+        var e = new System.Numerics.Vector3(x, y, z);
+        var back = SkyRender.World.ReferencePlacement.ToEulerAngles(
+            SkyRender.World.ReferencePlacement.RotationQuaternion(e));
+        back.X.Should().BeApproximately(x, 1e-4f);
+        back.Y.Should().BeApproximately(y, 1e-4f);
+        back.Z.Should().BeApproximately(z, 1e-4f);
+    }
+
+    [Fact]
+    public void GizmoRotateThenInspectorScalePush_KeepsTheRotation()
+    {
+        using var session = NewSession(out var graph, out var node);
+        var start = new System.Numerics.Vector3(0.3f, 0.7f, 2.1f);
+        node.SetPlacement(new NodePlacement(new System.Numerics.Vector3(4f, 0f, 0f), start, 1f));
+
+        // The rotate drag: a 40° turn about the world's vertical (Z-up Z), composed in
+        // quaternion space and re-decomposed to the record's euler angles — what
+        // ApplyGizmoDrag's rotate case does.
+        var worldAxis = new System.Numerics.Vector3(0f, 0f, 1f);
+        var turn = System.Numerics.Quaternion.CreateFromAxisAngle(worldAxis, MathF.PI * 40f / 180f);
+        var euler = SkyRender.World.ReferencePlacement.ToEulerAngles(
+            turn * SkyRender.World.ReferencePlacement.RotationQuaternion(start));
+        node.SetPlacement(new NodePlacement(new System.Numerics.Vector3(4f, 0f, 0f), euler, 1f));
+        var rotated = node.Transform;
+
+        // The inspector push: the full live state with only the scale changed — what
+        // PushInspectorEdit sends when the user edits the scale field.
+        var state = session.Host.GetReferenceState(Key)!;
+        state.RotationRadians.Should().BeEquivalentTo(euler);
+        session.Host.UpdateReference(Key, state with { Scale = 2f });
+        Drain(session);
+
+        var after = session.Host.GetReferenceState(Key)!;
+        after.RotationRadians.Should().BeEquivalentTo(euler);
+        after.Scale.Should().BeApproximately(2f, 1e-5f);
+        // The transform's rotation part must survive the push: same basis lengths and
+        // same axis directions, only the uniform scale differs.
+        var a = rotated;
+        var b = node.Transform;
+        float BasisLength(Matrix4 m, int row) =>
+            new Vector3(m[row, 0], m[row, 1], m[row, 2]).Length;
+        for (int row = 0; row < 3; row++)
+            BasisLength(b, row).Should().BeApproximately(BasisLength(a, row) * 2f, 1e-3f);
+    }
+
     // ---- key identity ----
 
     [Theory]
@@ -417,6 +471,24 @@ public class ViewportHostApiTests
         var session = NewSession(out _, out _);
         Assert.Throws<InvalidOperationException>(() => session.Host.LoadCell(new RecordKey("Test.esp", 1)));
         Assert.Throws<InvalidOperationException>(() => session.Host.UnloadCell(new RecordKey("Test.esp", 1)));
+        session.Dispose();
+    }
+
+    // ---- state read (the inspector's source) ----
+
+    [Fact]
+    public void Host_GetReferenceState_ReadsTheLiveNode()
+    {
+        var session = NewSession(out _, out var node);
+        var state = session.Host.GetReferenceState(Key);
+        state.Should().NotBeNull();
+        state!.Label.Should().Be("node");
+        state.Position.X.Should().BeApproximately(4f, 1e-4f);
+        state.Scale.Should().BeApproximately(1f, 1e-4f);
+        state.Enabled.Should().BeTrue();
+        state.Bounds.Should().BeNull();
+
+        session.Host.GetReferenceState(new RecordKey("Test.esp", 0x999)).Should().BeNull();
         session.Dispose();
     }
 

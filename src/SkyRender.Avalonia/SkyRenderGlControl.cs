@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.OpenGL;
@@ -170,8 +171,8 @@ public abstract class SkyRenderGlControl : OpenGlControlBase, ICustomHitTest
         {
             Focus();
             var point = e.GetCurrentPoint(this);
-            var p = e.GetPosition(this);
-            sink.PointerMove((float)p.X, (float)p.Y);
+            var p = ScaledPosition(e);
+            sink.PointerMove(p.X, p.Y);
             sink.ButtonDown(AvaloniaViewportInput.MapMouseButton(
                 point.Properties.IsLeftButtonPressed, point.Properties.IsMiddleButtonPressed,
                 point.Properties.IsRightButtonPressed));
@@ -185,11 +186,23 @@ public abstract class SkyRenderGlControl : OpenGlControlBase, ICustomHitTest
     {
         if (InputSink is { } sink)
         {
-            var p = e.GetPosition(this);
-            sink.PointerMove((float)p.X, (float)p.Y);
+            var p = ScaledPosition(e);
+            sink.PointerMove(p.X, p.Y);
             e.Handled = true;
         }
         else base.OnPointerMoved(e);
+    }
+
+    /// <summary>The pointer position in the render's pixel space. The session's pick and
+    /// gizmo math runs on the viewport size the host passes to <c>Update</c> — physical
+    /// pixels (<c>Bounds * RenderScaling</c>) — while Avalonia's pointer events report
+    /// DIPs; forwarding them raw put the pick ray up-left of the cursor by the display
+    /// scale, so on a 125%/150% display clicks selected nothing (or the wrong thing).</summary>
+    private (float X, float Y) ScaledPosition(PointerEventArgs e)
+    {
+        var p = e.GetPosition(this);
+        var scaling = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+        return ((float)(p.X * scaling), (float)(p.Y * scaling));
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)

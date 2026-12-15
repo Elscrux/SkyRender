@@ -117,7 +117,11 @@ internal sealed class CellViewport : SkyRenderGlControl
             .WithViewOptions(options => options with
             {
                 ShowDisabledRefs = true,
-                ShowEditorMarkers = true
+                ShowEditorMarkers = true,
+                // The demo is also the animation preview: play each NIF-animated model's
+                // first clip as it installs (the library default is the game-accurate
+                // rest pose).
+                PlayNifAnimations = true
             })
             .Build();
 
@@ -125,14 +129,9 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
-        // Every placed reference the cells install registers under its FormKey, so the
-        // host API can address it ("Skyrim.esm:0x0A7AE0" → node).
-        void RegisterReference(SceneNode node, FormKey? key)
-        {
-            if (key is not { } k) return;
-            _viewport!.Host.RegisterReference(new RecordKey(k.ModKey.FileName, k.ID), node.Id);
-        }
-
+        // Both install paths (the single-cell scene swapped in OnGlFrame and the streamer)
+        // register their placed references through RegisterReference, so the host API can
+        // address them and the selection events can name what was picked.
         if (_session.Stream && _session.Start.World is { } world)
         {
             _streamer = new CellStreamer(_renderer, _session.Game, _session.Assets, _session.Resolver,
@@ -161,6 +160,17 @@ internal sealed class CellViewport : SkyRenderGlControl
     /// the host navigates to the link's cell. Only fires while the editor markers are shown,
     /// which is when the markers are pickable.</summary>
     public event Action<SkyRender.Viewport.Scene.TeleportLink>? TeleportActivated;
+
+    /// <summary>Every placed reference the cells install registers under its FormKey, so the
+    /// host API can address it ("Skyrim.esm:0x0A7AE0" → node) and the selection events can
+    /// name what was picked. Both install paths (the single-cell scene swapped in
+    /// <see cref="OnGlFrame"/> and the streamer) go through this — without it every pick
+    /// resolves to zero references and the host API sees an empty selection.</summary>
+    private void RegisterReference(SceneNode node, FormKey? key)
+    {
+        if (_viewport is not { } viewport || key is not { } k) return;
+        viewport.Host.RegisterReference(new RecordKey(k.ModKey.FileName, k.ID), node.Id);
+    }
 
     protected override void OnGlVersionUnsupported(string message)
     {
@@ -191,7 +201,8 @@ internal sealed class CellViewport : SkyRenderGlControl
         {
             _scene?.Dispose();
             _scene = new GlScene(_renderer, _session.Assets, _session.Resolver, _session.Log, ready,
-                graph: _viewport.Scene);
+                graph: _viewport.Scene, playNifAnimations: _viewport.Options.PlayNifAnimations,
+                referenceInstalled: RegisterReference);
             FrameCamera(ready.Data);
             SyncOptions(ready.Data);
             if (_options.Shot is not null || _options.Exit || _orbitRemaining > 0) _settleFrames = 20;
