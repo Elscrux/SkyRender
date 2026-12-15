@@ -127,12 +127,22 @@ public sealed class ImGuiRenderer : IDisposable
     }
 
     /// <summary>Ends the frame and draws it. Call with the scene's framebuffer bound, after
-    /// the scene; leaves the GL state dirty (the scene's render sets its own each frame).</summary>
+    /// the scene. Saves the GL state it changes and restores it before returning: the
+    /// scene's render arms depth test, cull face and blend once at init and relies on them
+    /// staying set across frames, so a leaked disable here would render every later frame
+    /// without depth testing (water and overlays drawing over everything).</summary>
     public void Render()
     {
         ImGui.Render();
         var data = ImGui.GetDrawData();
         if (data.CmdListsCount == 0) return;
+
+        bool blendWas = GL.IsEnabled(EnableCap.Blend);
+        GL.GetInteger(GetPName.BlendSrcRgb, out int blendSrcWas);
+        GL.GetInteger(GetPName.BlendDstRgb, out int blendDstWas);
+        bool depthWas = GL.IsEnabled(EnableCap.DepthTest);
+        bool cullWas = GL.IsEnabled(EnableCap.CullFace);
+        bool scissorWas = GL.IsEnabled(EnableCap.ScissorTest);
 
         GL.Enable(EnableCap.Blend);
         GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -173,9 +183,17 @@ public sealed class ImGuiRenderer : IDisposable
             }
         }
 
-        GL.Disable(EnableCap.ScissorTest);
         GL.BindVertexArray(0);
         GL.UseProgram(0);
+
+        // Hand the state back exactly as the scene left it.
+        if (scissorWas) GL.Enable(EnableCap.ScissorTest); else GL.Disable(EnableCap.ScissorTest);
+        if (depthWas) GL.Enable(EnableCap.DepthTest);
+        if (cullWas) GL.Enable(EnableCap.CullFace);
+        if (blendWas)
+            GL.BlendFunc((BlendingFactor)blendSrcWas, (BlendingFactor)blendDstWas);
+        else
+            GL.Disable(EnableCap.Blend);
     }
 
     // ---- input: the control forwards its events here before the session's sink ----

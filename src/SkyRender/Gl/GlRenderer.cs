@@ -1891,6 +1891,14 @@ public class GlRenderer : IDisposable
     {
         if (!_initialized || _shader == null) return;
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
+        // The scene arms depth test, cull face and the LEQUAL depth function once at init
+        // and every pass relies on them staying set. A host overlay that draws between
+        // frames (an ImGui pass, a native toolbar) can leak a disable; re-arm here so one
+        // leaked frame can never turn into every later frame rendering without depth.
+        GL.Enable(EnableCap.DepthTest);
+        GL.DepthFunc(DepthFunction.Lequal);
+        GL.Enable(EnableCap.CullFace);
+        GL.CullFace(CullFaceMode.Back);
 
         // Phase 1 perf: reset the per-frame counters and the texture-bind cache.
         // The cache reset is deliberate every frame: texture creation outside the
