@@ -33,6 +33,7 @@ internal sealed class CellStreamer : IDisposable
     private readonly WorldEntry _world;
     private readonly int _radius;
     private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
+    private readonly SkyRender.Viewport.Landscape.LandscapeRegistry? _landscape;
     private readonly GlTextureManager _textures;
     private readonly SceneGraph? _sceneGraph;
 
@@ -51,7 +52,8 @@ internal sealed class CellStreamer : IDisposable
 
     public CellStreamer(GlRenderer renderer, GameData game, AssetCache assets, GameAssetResolver resolver,
         IRenderLogger log, SceneLoader loader, WorldEntry world, int radius, SceneGraph? sceneGraph = null,
-        Action<SceneNode, FormKey?>? referenceInstalled = null)
+        Action<SceneNode, FormKey?>? referenceInstalled = null,
+        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null)
     {
         _renderer = renderer;
         _game = game;
@@ -62,6 +64,7 @@ internal sealed class CellStreamer : IDisposable
         _world = world;
         _radius = Math.Max(0, radius);
         _referenceInstalled = referenceInstalled;
+        _landscape = landscape;
         _sceneGraph = sceneGraph;
         _textures = new GlTextureManager(assets, log);
         _textures.Initialize();
@@ -158,7 +161,8 @@ internal sealed class CellStreamer : IDisposable
             }
             if (ready is null) break;
             lock (_lock) _scenes[key] = new GlScene(_renderer, _assets, _resolver, _log, ready, _textures, applyEnvironment: false,
-                graph: _sceneGraph, idBase: IdBase(key), referenceInstalled: _referenceInstalled);
+                graph: _sceneGraph, idBase: IdBase(key), referenceInstalled: _referenceInstalled,
+                landscape: _landscape);
             _log.LogMessage($"Streamed in {key.X}, {key.Y}");
         }
 

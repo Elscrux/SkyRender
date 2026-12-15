@@ -11,14 +11,21 @@ namespace SkyRender.World;
 /// </summary>
 public sealed class GlTerrainCell : IDisposable
 {
-    internal GlTerrainCell(TerrainCell cell, IReadOnlyList<GlMesh> meshes)
+    internal GlTerrainCell(TerrainCell cell, IReadOnlyList<GlMesh> meshes, IReadOnlyList<TerrainLayer>[] layers)
     {
         Cell = cell;
         Meshes = meshes;
+        Layers = layers;
     }
 
     public TerrainCell Cell { get; }
     public IReadOnlyList<GlMesh> Meshes { get; }
+
+    /// <summary>The alpha layers each quadrant's mesh was built with, in build order (the
+    /// same order its layer weights and texture slots use). An edit to the cell's paint
+    /// re-uploads the quadrant's weights against this list; a quadrant with no layers
+    /// carries an empty list.</summary>
+    public IReadOnlyList<TerrainLayer>[] Layers { get; }
 
     public void Dispose()
     {
@@ -101,6 +108,7 @@ public static class GlWorldFactory
         TerrainBuildOptions? options = null)
     {
         var meshes = new List<GlMesh>(4);
+        var builtLayers = new IReadOnlyList<TerrainLayer>[4];
         for (int q = 0; q < 4; q++)
         {
             var quad = cell.Quadrants[q];
@@ -121,6 +129,7 @@ public static class GlWorldFactory
                     layerNormals.Add(layer.Texture.NormalPath is { Length: > 0 } np ? loadTexture(np) : null);
                 }
             }
+            builtLayers[q] = layers;
 
             var data = WorldMeshBuilder.BuildTerrainQuadrant(cell, (TerrainQuadrantIndex)q, layers, options);
             var mesh = new GlMesh();
@@ -128,7 +137,25 @@ public static class GlWorldFactory
             ApplyTerrainMaterial(mesh, baseHandle, layerHandles, options?.Blend ?? TerrainBlendMode.Over, baseNormal, layerNormals);
             meshes.Add(mesh);
         }
-        return new GlTerrainCell(cell, meshes);
+        return new GlTerrainCell(cell, meshes, builtLayers);
+    }
+
+    /// <summary>Re-uploads one quadrant's mesh after an edit to the cell's heights or paint:
+    /// rebuilds the quadrant's vertex data (positions, normals, layer weights) from the
+    /// cell's live arrays and the layers the mesh was built with, and uploads into the
+    /// existing mesh — no new GL objects. The material (textures, blend) is unchanged.
+    /// Call on the GL thread.</summary>
+    public static void UpdateTerrainQuadrant(GlTerrainCell gpu, int quadrant, TerrainBuildOptions? options = null)
+    {
+        if (quadrant is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(quadrant));
+        var mesh = gpu.Meshes[quadrant];
+        var data = WorldMeshBuilder.BuildTerrainQuadrant(gpu.Cell, (TerrainQuadrantIndex)quadrant,
+            gpu.Layers[quadrant], options);
+        mesh.Upload(data.Vertices, data.Indices);
+        mesh.UploadLayerWeights(data.LayerWeights ?? new float[data.Positions.Length * TerrainQuadrant.MaxLayers]);
+        mesh.CpuPositions = data.Positions;
+        mesh.CpuIndices = data.Indices;
+        mesh.InvalidateLocalCenter();
     }
 
     /// <inheritdoc cref="CreateTerrain(TerrainCell, Func{string, int?}, int, TerrainBuildOptions?)"/>

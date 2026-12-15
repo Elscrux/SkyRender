@@ -80,6 +80,9 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     public GlRenderer Renderer => _renderer;
     /// <summary>The scene graph, or null when the feature is off.</summary>
     public SceneGraph? Scene { get; }
+    /// <summary>The registry of loaded landscape cells: the installer fills it, the
+    /// landscape tool and the host API address terrain through it.</summary>
+    public Landscape.LandscapeRegistry Landscape { get; } = new();
     /// <summary>The renderer-facing camera state. In orbit mode the target is the pivot — set
     /// it to a selected object's position to orbit around the selection.</summary>
     public OrbitCamera Camera => _navigation.Camera;

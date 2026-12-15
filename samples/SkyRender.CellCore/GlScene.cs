@@ -42,13 +42,15 @@ internal sealed class GlScene : IDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
     private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
+    private readonly SkyRender.Viewport.Landscape.LandscapeRegistry? _landscape;
     private readonly bool _playNifAnimations;
     private bool _disposed;
 
     public GlScene(GlRenderer renderer, AssetCache assets, GameAssetResolver resolver, IRenderLogger log, PreparedScene scene,
         GlTextureManager? sharedTextures = null, bool applyEnvironment = true,
         SceneGraph? graph = null, ulong idBase = 0,
-        Action<SceneNode, FormKey?>? referenceInstalled = null, bool playNifAnimations = false)
+        Action<SceneNode, FormKey?>? referenceInstalled = null, bool playNifAnimations = false,
+        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null)
     {
         _renderer = renderer;
         _resolver = resolver;
@@ -56,6 +58,7 @@ internal sealed class GlScene : IDisposable
         _graph = graph;
         _idBase = idBase;
         _referenceInstalled = referenceInstalled;
+        _landscape = landscape;
         _playNifAnimations = playNifAnimations;
         Scene = scene;
         // An undo of a delete restores trigger nodes (Added); their box-rebuild
@@ -167,7 +170,12 @@ internal sealed class GlScene : IDisposable
             terrain.AddTo(_renderer);
             _terrain.Add(terrain);
             if (AddNode(NodeKind.Terrain, $"terrain {cell.GridX}, {cell.GridY}", 0x80000u + terrainIndex++) is { } terrainNode)
+            {
                 foreach (var m in terrain.Meshes) terrainNode.AddShape(m, null);
+                // The landscape tool and the host API address terrain through the session's
+                // registry; the cell's plain data is what the tools edit.
+                _landscape?.Register(cell, terrain, terrainNode.Id);
+            }
             MeshCount += 4;
             yield return "terrain";
         }
@@ -665,9 +673,14 @@ internal sealed class GlScene : IDisposable
         _work.Dispose();
         int meshes = MeshCount, textures = OwnsTextures ? Textures.OwnedTextureCount : 0;
         // The scene graph first: removing a node detaches its meshes from the renderer, so the
-        // removals below become no-ops for everything this cell registered.
+        // removals below become no-ops for everything this cell registered. The landscape
+        // registry's entries go with the nodes (a no-op for non-terrain nodes).
         if (_graph is { } graph)
-            foreach (var id in _nodes) graph.RemoveNode(id);
+            foreach (var id in _nodes)
+            {
+                graph.RemoveNode(id);
+                _landscape?.Unregister(id);
+            }
         // Remove this cell's meshes from the renderer, then free them: the renderer holds
         // several cells in streaming mode, so ClearMeshes (which takes everything down) is
         // not an option here.

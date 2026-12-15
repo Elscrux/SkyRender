@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Threading;
+using ImGuiNET;
 using Mutagen.Bethesda.Plugins;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
@@ -59,6 +61,7 @@ internal sealed class CellViewport : SkyRenderGlControl
     private PreparedScene? _pending;
     private readonly Lock _pendingLock = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly ImGuiRenderer _imgui = new();
     private bool _customEyeUsed;
     private bool _streamCameraFramed;
     private int _settleFrames;
@@ -129,6 +132,11 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
+        // Dear ImGui: the landscape tool's in-viewport window. Initialized with the scene's
+        // context current; rendered after the scene each frame; the input handlers below
+        // feed it before the session's sink and keep captured events away from it.
+        _imgui.Init();
+
         // Both install paths (the single-cell scene swapped in OnGlFrame and the streamer)
         // register their placed references through RegisterReference, so the host API can
         // address them and the selection events can name what was picked.
@@ -136,7 +144,7 @@ internal sealed class CellViewport : SkyRenderGlControl
         {
             _streamer = new CellStreamer(_renderer, _session.Game, _session.Assets, _session.Resolver,
                 _session.Log, _session.Loader, world, _session.StreamRadius, _viewport.Scene,
-                referenceInstalled: RegisterReference);
+                referenceInstalled: RegisterReference, landscape: _viewport.Landscape);
             _streamer.Start(_session.Start.Cell);
         }
         else
@@ -202,7 +210,7 @@ internal sealed class CellViewport : SkyRenderGlControl
             _scene?.Dispose();
             _scene = new GlScene(_renderer, _session.Assets, _session.Resolver, _session.Log, ready,
                 graph: _viewport.Scene, playNifAnimations: _viewport.Options.PlayNifAnimations,
-                referenceInstalled: RegisterReference);
+                referenceInstalled: RegisterReference, landscape: _viewport.Landscape);
             FrameCamera(ready.Data);
             SyncOptions(ready.Data);
             if (_options.Shot is not null || _options.Exit || _orbitRemaining > 0) _settleFrames = 20;
@@ -252,6 +260,12 @@ internal sealed class CellViewport : SkyRenderGlControl
 
         viewport.Render(width, height);
 
+        // The in-viewport tool UI: ImGui over the scene, in the same context. Display size
+        // and mouse are DIPs; the framebuffer scale is the render scaling.
+        _imgui.NewFrame(dt, (float)Bounds.Width, (float)Bounds.Height, (float)scaling);
+        LandscapeWindow();
+        _imgui.Render();
+
         OverlayTick();
         FlickerProbe(width, height);
         ShotAndExit(width, height);
@@ -272,8 +286,80 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.FlySpeed = data.Interior ? 400f : 1500f;
     }
 
+    // ---- input: ImGui first, the session's sink second ----
+    // ImGui's capture flags reflect the last frame's layout, so a drag that started in the
+    // viewport must keep reaching the sink even when the pointer crosses an ImGui window:
+    // _sinkDragging pins the routing from press to release.
+
+    private bool _sinkDragging;
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        _imgui.ForwardKey(e.Key, down: true);
+        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        _imgui.ForwardKey(e.Key, down: false);
+        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
+        base.OnKeyUp(e);
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(this);
+        var p = e.GetPosition(this);
+        _imgui.PointerMove((float)p.X, (float)p.Y);
+        _imgui.MouseButton(point.Properties.IsLeftButtonPressed, point.Properties.IsMiddleButtonPressed,
+            point.Properties.IsRightButtonPressed, down: true);
+        if (_imgui.WantCaptureMouse && !_sinkDragging) { e.Handled = true; return; }
+        _sinkDragging = true;
+        base.OnPointerPressed(e);
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        var p = e.GetPosition(this);
+        _imgui.PointerMove((float)p.X, (float)p.Y);
+        if (_imgui.WantCaptureMouse && !_sinkDragging) { e.Handled = true; return; }
+        base.OnPointerMoved(e);
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(this);
+        _imgui.MouseButton(point.Properties.IsLeftButtonPressed, point.Properties.IsMiddleButtonPressed,
+            point.Properties.IsRightButtonPressed, down: false);
+        bool dragging = _sinkDragging;
+        _sinkDragging = false;
+        if (!dragging && _imgui.WantCaptureMouse) { e.Handled = true; return; }
+        base.OnPointerReleased(e);
+    }
+
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        _imgui.Wheel((float)e.Delta.X, (float)e.Delta.Y);
+        if (_imgui.WantCaptureMouse) { e.Handled = true; return; }
+        base.OnPointerWheelChanged(e);
+    }
+
+    /// <summary>The landscape tool's in-viewport window (Dear ImGui). Reads and writes the
+    /// session's landscape tool directly — both run on the GL thread.</summary>
+    private void LandscapeWindow()
+    {
+        if (ImGui.Begin("Landscape"))
+        {
+            ImGui.Text("Landscape tools land here.");
+            ImGui.TextDisabled("sculpt + paint brushes, brush settings");
+        }
+        ImGui.End();
+    }
+
     protected override void OnGlDeinitialized()
     {
+        _imgui.Dispose();
         _viewport?.Dispose();
         _viewport = null;
         _streamer?.Dispose();
