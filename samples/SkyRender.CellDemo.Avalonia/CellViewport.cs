@@ -9,11 +9,15 @@ using OpenTK.Mathematics;
 using SkyRender.Avalonia;
 using SkyRender.Viewport.Host;
 using SkyRender.Viewport.Input;
+using SkyRender.Viewport.Landscape;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
 using SkyRender.World;
 
 namespace SkyRender.CellDemo.Avalonia;
+
+using NVector2 = System.Numerics.Vector2;
+using NVector4 = System.Numerics.Vector4;
 
 /// <summary>
 /// The 3D view: <see cref="SkyRenderGlControl"/> rendering a cell (or, with
@@ -349,11 +353,56 @@ internal sealed class CellViewport : SkyRenderGlControl
     /// session's landscape tool directly — both run on the GL thread.</summary>
     private void LandscapeWindow()
     {
-        if (ImGui.Begin("Landscape"))
+        if (_viewport is not { } viewport) return;
+        var tool = viewport.LandscapeTool;
+        ImGui.SetNextWindowSize(new NVector2(300, 0), ImGuiCond.FirstUseEver);
+        if (!ImGui.Begin("Landscape")) { ImGui.End(); return; }
+
+        // Tool buttons: the engaged one highlights. Paint/Erase arrive with the paint phase.
+        void ToolButton(LandscapeToolKind kind, string label)
         {
-            ImGui.Text("Landscape tools land here.");
-            ImGui.TextDisabled("sculpt + paint brushes, brush settings");
+            bool active = tool.Kind == kind;
+            if (active) ImGui.PushStyleColor(ImGuiCol.Button, new NVector4(0.16f, 0.45f, 0.75f, 1f));
+            if (ImGui.Button(label, new NVector2(52, 0))) tool.Kind = kind;
+            if (active) ImGui.PopStyleColor();
+            ImGui.SameLine();
         }
+        ToolButton(LandscapeToolKind.None, "Off");
+        ToolButton(LandscapeToolKind.Raise, "Raise");
+        ToolButton(LandscapeToolKind.Lower, "Lower");
+        ImGui.NewLine();
+        ToolButton(LandscapeToolKind.Flatten, "Flatten");
+        ToolButton(LandscapeToolKind.Smooth, "Smooth");
+        ImGui.BeginDisabled();
+        ImGui.Button("Paint", new NVector2(52, 0));
+        ImGui.SameLine();
+        ImGui.Button("Erase", new NVector2(52, 0));
+        ImGui.EndDisabled();
+        ImGui.TextDisabled("paint brushes come with the paint phase");
+
+        ImGui.Separator();
+        float radius = tool.Radius;
+        if (ImGui.SliderFloat("Radius", ref radius, 32f, 4096f, "%.0f", ImGuiSliderFlags.Logarithmic))
+            tool.Radius = radius;
+        float strength = tool.Strength;
+        if (ImGui.SliderFloat("Strength", ref strength, 0.01f, 1f, "%.2f")) tool.Strength = strength;
+        if (tool.Kind == LandscapeToolKind.Flatten)
+        {
+            float flatten = tool.FlattenHeight;
+            if (ImGui.DragFloat("Flatten height", ref flatten, 5f)) tool.FlattenHeight = flatten;
+            ImGui.SameLine();
+            ImGui.TextDisabled("(sampled at stroke start)");
+        }
+
+        ImGui.Separator();
+        if (tool.Cursor is { } cursor)
+        {
+            int gx = (int)MathF.Floor(cursor.X / 4096f), gy = (int)MathF.Floor(cursor.Y / 4096f);
+            ImGui.Text($"Cursor: cell ({gx}, {gy})  z {cursor.Z:F0}");
+        }
+        else ImGui.TextDisabled("Cursor: off terrain");
+        if (tool.StrokeActive) ImGui.TextColored(new NVector4(0.3f, 0.9f, 0.4f, 1f), "Sculpting…");
+        ImGui.TextDisabled("Left-drag on terrain to sculpt. [-] [+] radius.");
         ImGui.End();
     }
 

@@ -88,4 +88,11 @@ public enum ViewportAction
     /// <summary>One-shot: redo the last undone editing action. Bound to Ctrl+Y by
     /// default.</summary>
     Redo,
+
+    /// <summary>One-shot: shrink the landscape brush's radius (hold to repeat). Bound to
+    /// Minus by default.</summary>
+    LandscapeBrushSmaller,
+    /// <summary>One-shot: grow the landscape brush's radius (hold to repeat). Bound to
+    /// Plus by default.</summary>
+    LandscapeBrushLarger,
 }

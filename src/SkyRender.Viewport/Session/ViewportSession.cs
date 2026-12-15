@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using SkyRender.Viewport.Debug;
 using SkyRender.Viewport.Editing;
 using SkyRender.Viewport.Input;
+using SkyRender.Viewport.Landscape;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 namespace SkyRender.Viewport.Session;
@@ -83,6 +84,20 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// <summary>The registry of loaded landscape cells: the installer fills it, the
     /// landscape tool and the host API address terrain through it.</summary>
     public Landscape.LandscapeRegistry Landscape { get; } = new();
+
+    /// <summary>The landscape tool's settings and cursor state. A host UI writes the
+    /// settings (kind, radius, strength, paint texture); the session fills the cursor and
+    /// runs the strokes while a tool is engaged. With <see cref="Landscape.LandscapeToolKind.None"/>
+    /// the left button is navigation and selection again.</summary>
+    public Landscape.LandscapeToolState LandscapeTool { get; } = new();
+
+    /// <summary>Raised on the GL thread after a stroke (or an undo/redo of one) changed a
+    /// cell's heights: the host syncs the LAND record from the cell's live arrays.</summary>
+    public event Action<SkyRender.World.TerrainCell>? LandscapeChanged;
+
+    /// <summary>Raises <see cref="LandscapeChanged"/> for edits made outside the session's
+    /// own stroke flow (an undo/redo replaying a <see cref="LandscapeEdit"/>).</summary>
+    internal void RaiseLandscapeChanged(SkyRender.World.TerrainCell cell) => LandscapeChanged?.Invoke(cell);
     /// <summary>The renderer-facing camera state. In orbit mode the target is the pivot — set
     /// it to a selected object's position to orbit around the selection.</summary>
     public OrbitCamera Camera => _navigation.Camera;
@@ -667,6 +682,102 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         return (toPivot - ray.Direction * MathF.Max(along, 0f)).Length;
     }
 
+    // ---- landscape tool ----
+
+    /// <summary>One stroke in progress: the cells under the brush when it started (and any
+    /// the brush reached later), their untouched heights (snapshotted lazily, the first
+    /// time the brush modifies each cell) and the height Flatten drags towards.</summary>
+    private sealed class LandscapeStroke
+    {
+        public readonly Dictionary<SkyRender.World.TerrainCell, float[]> Before = [];
+        public float FlattenHeight;
+    }
+
+    private LandscapeStroke? _landscapeStroke;
+
+    /// <summary>Runs the landscape tool for one frame: tracks the brush cursor over the
+    /// terrain, draws it, and applies the tool while the left button is held. With no tool
+    /// engaged (or the pointer off the terrain) this is a no-op and the left button stays
+    /// navigation and selection.</summary>
+    private void UpdateLandscapeTool(float dt, int viewportWidth, int viewportHeight)
+    {
+        var tool = LandscapeTool;
+        var state = _input;
+        tool.Cursor = null;
+        if (tool.Kind == LandscapeToolKind.None || !state.HasMouse) { EndLandscapeStroke(); return; }
+
+        var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
+        if (LandscapePicking.RayTerrain(Landscape, ray) is not { } hit) { EndLandscapeStroke(); return; }
+        tool.Cursor = hit.WorldPoint;
+
+        if (Debug is { } debug) DrawBrushCursor(debug, hit.WorldPoint, tool.Radius);
+
+        if (_landscapeStroke is { } stroke)
+        {
+            ApplyBrush(stroke, hit.WorldPoint, dt);
+            if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndLandscapeStroke();
+            return;
+        }
+        if (_triggers.Contains(ViewportAction.Select))
+        {
+            // The stroke takes the left button: the select flow and the orbit stand down.
+            _triggers.Remove(ViewportAction.Select);
+            _navigation.DragSuppressed = true;
+            tool.StrokeActive = true;
+            tool.FlattenHeight = hit.WorldPoint.Z;
+            _landscapeStroke = new LandscapeStroke { FlattenHeight = hit.WorldPoint.Z };
+            ApplyBrush(_landscapeStroke, hit.WorldPoint, dt);
+        }
+    }
+
+    private void ApplyBrush(LandscapeStroke stroke, System.Numerics.Vector3 centre, float dt)
+    {
+        var tool = LandscapeTool;
+        var touched = LandscapeBrush.Apply(Landscape, tool.Kind, centre, tool.Radius, tool.Strength,
+            stroke.FlattenHeight, dt, stroke.Before);
+        foreach (var cell in touched)
+            if (Landscape.Entries.FirstOrDefault(e => e.Cell == cell) is { } entry)
+                for (int q = 0; q < 4; q++) SkyRender.World.GlWorldFactory.UpdateTerrainQuadrant(entry.Gpu, q);
+    }
+
+    private void EndLandscapeStroke()
+    {
+        if (_landscapeStroke is not { } stroke) { LandscapeTool.StrokeActive = false; return; }
+        _landscapeStroke = null;
+        LandscapeTool.StrokeActive = false;
+        _navigation.DragSuppressed = false;
+
+        var entries = new List<(SkyRender.World.TerrainCell, SkyRender.World.GlTerrainCell, float[], float[])>();
+        foreach (var (cell, before) in stroke.Before)
+        {
+            var after = (float[])cell.Heights.Clone();
+            if (after.AsSpan().SequenceEqual(before.AsSpan())) continue;
+            if (Landscape.Entries.FirstOrDefault(e => e.Cell == cell) is not { } entry) continue;
+            entries.Add((cell, entry.Gpu, before, after));
+            LandscapeChanged?.Invoke(cell);
+        }
+        if (entries.Count > 0) PushEdit(new LandscapeEdit(entries));
+    }
+
+    /// <summary>The brush cursor: a circle on the terrain surface (each sample projected
+    /// onto the heightfield), drawn in the renderer's mesh space.</summary>
+    private void DrawBrushCursor(DebugDraw debug, System.Numerics.Vector3 centre, float radius)
+    {
+        const int segments = 32;
+        Vector3? previous = null;
+        var color = new Vector3(0.2f, 0.9f, 1f);
+        for (int i = 0; i <= segments; i++)
+        {
+            float a = i * MathF.Tau / segments;
+            float x = centre.X + MathF.Cos(a) * radius, y = centre.Y + MathF.Sin(a) * radius;
+            if (LandscapePicking.HeightAt(Landscape, x, y) is not { } h) { previous = null; continue; }
+            var world = SkyRender.World.ReferencePlacement.ToMeshSpace(new System.Numerics.Vector3(x, y, h));
+            var point = new Vector3(world.X, world.Y, world.Z);
+            if (previous is { } prev) debug.Line(prev, point, color);
+            previous = point;
+        }
+    }
+
     // ---- input sink: the host control forwards raw events here ----
 
     void IViewportInputSink.KeyDown(ViewportKey key) => _input.KeyDown(key);
@@ -709,6 +820,11 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         foreach (ViewportAction action in Enum.GetValues<ViewportAction>())
             if (action != ViewportAction.None && Input.WasTriggered(action, _input))
                 _triggers.Add(action);
+
+        // The landscape tool: while a tool is engaged and the pointer is over terrain, the
+        // left button sculpts instead of orbiting or selecting (the Select trigger is
+        // consumed before the gizmo and the navigation see it).
+        UpdateLandscapeTool(dt, viewportWidth, viewportHeight);
 
         // The transform gizmo: press on an axis grabs the drag (before the navigation and the
         // select flow see the press), moving updates the selected nodes' placements, release
@@ -798,6 +914,27 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             Redo();
             _redoRepeat = RepeatInterval;
         }
+        // Minus / Plus: the landscape brush's radius, with the same press-then-repeat feel.
+        if (ConsumeTrigger(ViewportAction.LandscapeBrushSmaller))
+        {
+            LandscapeTool.Radius = MathF.Max(32f, LandscapeTool.Radius / 1.25f);
+            _brushRepeat = RepeatDelay;
+        }
+        else if (Input.IsActive(ViewportAction.LandscapeBrushSmaller, _input) && (_brushRepeat -= dt) <= 0f)
+        {
+            LandscapeTool.Radius = MathF.Max(32f, LandscapeTool.Radius / 1.25f);
+            _brushRepeat = RepeatInterval;
+        }
+        if (ConsumeTrigger(ViewportAction.LandscapeBrushLarger))
+        {
+            LandscapeTool.Radius = MathF.Min(4096f, LandscapeTool.Radius * 1.25f);
+            _brushRepeat = RepeatDelay;
+        }
+        else if (Input.IsActive(ViewportAction.LandscapeBrushLarger, _input) && (_brushRepeat -= dt) <= 0f)
+        {
+            LandscapeTool.Radius = MathF.Min(4096f, LandscapeTool.Radius * 1.25f);
+            _brushRepeat = RepeatInterval;
+        }
 
         Debug?.Update(dt);
         _input.EndFrame();
@@ -814,6 +951,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     private const float RepeatInterval = 0.05f;
     private float _undoRepeat;
     private float _redoRepeat;
+    private float _brushRepeat;
 
     /// <summary>The current keybinds as display rows (action label, keys) — what a host's
     /// on-screen guide shows. Reads the live input map, so rebinds show up.</summary>

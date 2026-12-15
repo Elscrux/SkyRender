@@ -94,5 +94,7 @@ public static class ViewportKeyNames
         (ViewportAction.SnapToGround, "Snap to ground"),
         (ViewportAction.Undo, "Undo"),
         (ViewportAction.Redo, "Redo"),
+        (ViewportAction.LandscapeBrushSmaller, "Brush smaller"),
+        (ViewportAction.LandscapeBrushLarger, "Brush larger"),
     ];
 }

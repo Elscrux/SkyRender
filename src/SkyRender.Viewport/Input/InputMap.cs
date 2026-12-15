@@ -254,6 +254,9 @@ public sealed record InputOptions
         map.Bind(ViewportAction.SnapToGround, ViewportKey.F);
         map.Bind(ViewportAction.Undo, ViewportKey.Z, ViewportModifiers.Control);
         map.Bind(ViewportAction.Redo, ViewportKey.Y, ViewportModifiers.Control);
+        // Minus / Plus: the landscape brush's radius, smaller and larger (hold to repeat).
+        map.Bind(ViewportAction.LandscapeBrushSmaller, ViewportKey.Minus);
+        map.Bind(ViewportAction.LandscapeBrushLarger, ViewportKey.Plus);
         // Click-to-select shares the left button with orbit: the session commits a pick on
         // release only when the pointer stayed put, so drags stay navigation.
         map.Bind(ViewportAction.Select, ViewportMouseButton.Left);
