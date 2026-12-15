@@ -64,6 +64,40 @@ public sealed record CameraSnapshot(System.Numerics.Vector3 Eye, System.Numerics
 
 public sealed record EditCommittedEvent(string Label, IReadOnlyList<RecordKey> References);
 
+/// <summary>One landscape cell's complete editable state: the height grid (33×33,
+/// x-fastest, world Z) and, per quadrant, the base texture and the alpha layers with their
+/// 17×17 per-vertex opacities. <see cref="ViewportEditorApi.GetLandscape"/> reads it, the
+/// <c>SetLandscape*</c> commands write its parts back.</summary>
+public sealed record LandscapeCellState(
+    int GridX,
+    int GridY,
+    IReadOnlyList<float> Heights,
+    IReadOnlyList<LandscapeQuadrantState?> Quadrants)
+{
+    internal static LandscapeCellState Of(SkyRender.World.TerrainCell cell) => new(
+        cell.GridX, cell.GridY,
+        cell.Heights.ToArray(),
+        cell.Quadrants.Select(q => q is null ? null : LandscapeQuadrantState.Of(q)).ToList());
+}
+
+/// <summary>One quadrant's paint: the base texture's game-relative path (null: the white
+/// fallback) and the alpha layers in record order.</summary>
+public sealed record LandscapeQuadrantState(string? BaseTexture, IReadOnlyList<LandscapeLayerState> Layers)
+{
+    internal static LandscapeQuadrantState Of(SkyRender.World.TerrainQuadrant quad) => new(
+        quad.Base?.DiffusePath,
+        quad.Layers.Select(l => new LandscapeLayerState(l.Texture.DiffusePath, l.Opacity.ToArray())).ToList());
+}
+
+/// <summary>One alpha layer: its texture's game-relative path and its 17×17 per-vertex
+/// opacity (0..1), x-fastest within the quadrant.</summary>
+public sealed record LandscapeLayerState(string DiffuseTexture, IReadOnlyList<float> Opacity);
+
+/// <summary>A landscape cell's data changed — a viewport stroke (or an undo/redo of one),
+/// or the echo of a <c>SetLandscape*</c> command. The host pulls the cell's full state
+/// with <see cref="ViewportEditorApi.GetLandscape"/> and syncs its LAND record.</summary>
+public sealed record LandscapeCellEvent(int GridX, int GridY);
+
 /// <summary>The host's cell-streaming backend. The library's viewport knows nodes, not
 /// cells — loading a cell's content (its references, terrain, water) is the host installer's
 /// job (the cell walk in the demos is the reference implementation). The facade routes its
@@ -135,6 +169,7 @@ public sealed class ViewportEditorApi
         session.TeleportMarkerActivated += OnTeleportActivated;
         session.EditCommitted += OnEditCommitted;
         session.Updated += OnUpdated;
+        session.LandscapeChanged += OnLandscapeChanged;
     }
 
     // ---- registry (GL thread, from the installer) ----
@@ -405,6 +440,57 @@ public sealed class ViewportEditorApi
         return true;
     }
 
+    // ---- landscape ----
+
+    /// <summary>The loaded landscape cell at the grid coordinates, or null when it is not
+    /// loaded. The heights and paint are the cell's live arrays — what the landscape tool
+    /// edits and what a host writes a LAND record from.</summary>
+    public LandscapeCellState? GetLandscape(int gridX, int gridY)
+    {
+        var entry = _session.Landscape.At(gridX, gridY);
+        return entry is null ? null : LandscapeCellState.Of(entry.Cell);
+    }
+
+    /// <summary>Replaces a loaded cell's height grid (33×33, x-fastest, world Z). The
+    /// quadrant meshes re-upload in place; the change raises <see cref="LandscapeChanged"/>.
+    /// Not undoable in the viewport (an external update, like
+    /// <see cref="UpdateReference"/>); queued to the GL thread.</summary>
+    public void SetLandscapeHeights(int gridX, int gridY, IReadOnlyList<float> heights)
+    {
+        if (heights.Count != SkyRender.World.TerrainCell.Side * SkyRender.World.TerrainCell.Side)
+            throw new ArgumentException(
+                $"a cell's height grid is {SkyRender.World.TerrainCell.Side}×{SkyRender.World.TerrainCell.Side} values, got {heights.Count}",
+                nameof(heights));
+        _session.Post(_ =>
+        {
+            if (_session.Landscape.At(gridX, gridY) is not { } entry) return;
+            for (int i = 0; i < heights.Count; i++) entry.Cell.Heights[i] = heights[i];
+            for (int q = 0; q < 4; q++) SkyRender.World.GlWorldFactory.UpdateTerrainQuadrant(entry.Gpu, q);
+            _session.RaiseLandscapeChanged(entry.Cell);
+        });
+    }
+
+    /// <summary>Replaces one quadrant's alpha layers (the base texture stays). The change
+    /// raises <see cref="LandscapeChanged"/> — the host's handler re-resolves the quadrant
+    /// meshes' layers and materials (new textures need loading), which is also what makes
+    /// the new paint visible. Queued to the GL thread.</summary>
+    public void SetLandscapePaint(int gridX, int gridY, int quadrant, IReadOnlyList<LandscapeLayerState> layers)
+    {
+        if (quadrant is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(quadrant));
+        _session.Post(_ =>
+        {
+            if (_session.Landscape.At(gridX, gridY) is not { } entry) return;
+            var quad = entry.Cell.Quadrants[quadrant];
+            entry.Cell.Quadrants[quadrant] = new SkyRender.World.TerrainQuadrant
+            {
+                Base = quad?.Base,
+                Layers = layers.Select(l => new SkyRender.World.TerrainLayer(
+                    new SkyRender.World.TerrainTexture(l.DiffuseTexture), l.Opacity.ToArray())).ToList(),
+            };
+            _session.RaiseLandscapeChanged(entry.Cell);
+        });
+    }
+
     // ---- input ----
 
     /// <summary>Replaces an action's bindings with one binding (the host's rebind UI).
@@ -462,6 +548,10 @@ public sealed class ViewportEditorApi
     /// <summary>An editing action was committed (a drag ended, a delete landed, an undo
     /// ran) — the label and the affected references, for dirty tracking.</summary>
     public event Action<EditCommittedEvent>? EditCommitted;
+    /// <summary>A landscape cell's heights or paint changed (a viewport stroke, an
+    /// undo/redo of one, or the echo of a <c>SetLandscape*</c> command). Pull the cell's
+    /// full state with <see cref="GetLandscape"/> and sync the LAND record.</summary>
+    public event Action<LandscapeCellEvent>? LandscapeChanged;
     /// <summary>A queued command threw; the render loop survived.</summary>
     public event Action<Exception>? CommandError;
 
@@ -624,6 +714,9 @@ public sealed class ViewportEditorApi
         if (RecordKeyParseExtensions.TryParse(link.DoorKey, out var key))
             Dispatch(() => TeleportActivated?.Invoke(key));
     }
+
+    private void OnLandscapeChanged(SkyRender.World.TerrainCell cell) =>
+        Dispatch(() => LandscapeChanged?.Invoke(new LandscapeCellEvent(cell.GridX, cell.GridY)));
 
     private void OnEditCommitted(string label, IReadOnlyList<ulong> nodeIds)
     {
