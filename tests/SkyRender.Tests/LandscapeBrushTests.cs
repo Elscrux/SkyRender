@@ -52,18 +52,18 @@ public class LandscapeBrushTests
         west.Heights[TerrainCell.Side - 1] = 50f;   // the shared border vertex (y = 0)
         east.Heights[0] = 50f;
         var registry = Registry(west, east);
-        var before = new Dictionary<TerrainCell, float[]>();
+        var before = new Dictionary<TerrainCell, LandscapeCellSnapshot>();
 
         // A brush centred on the border vertex reaches both cells' arrays.
         var touched = LandscapeBrush.Apply(registry, LandscapeToolKind.Raise,
             new System.Numerics.Vector3(TerrainCell.CellSize, 0f, 0f), radius: 200f, strength: 1f,
-            flattenHeight: 0f, dt: 0.1f, before);
+            flattenHeight: 0f, dt: 0.1f, before: before);
 
         touched.Should().Contain(west).And.Contain(east);
         before.Should().ContainKey(west);
-        before[west][TerrainCell.Side - 1].Should().Be(50f);
+        before[west].Heights[TerrainCell.Side - 1].Should().Be(50f);
         before.Should().ContainKey(east);
-        before[east][0].Should().Be(50f);
+        before[east].Heights[0].Should().Be(50f);
         west.HeightAt(TerrainCell.Side - 1, 0).Should().BeGreaterThan(50f);
         east.HeightAt(0, 0).Should().Be(west.HeightAt(TerrainCell.Side - 1, 0));
     }
@@ -91,8 +91,119 @@ public class LandscapeBrushTests
         LandscapeBrush.Apply(registry, LandscapeToolKind.None,
             new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.1f)
             .Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Apply_Paint_CreatesLayer_AndRaisesOpacity()
+    {
+        var cell = Cell(0, 0);
+        cell.Quadrants[0] = new TerrainQuadrant { Base = new TerrainTexture("base.dds") };
+        var registry = Registry(cell);
+        var texture = new TerrainTexture("grass.dds");
+
+        var touched = LandscapeBrush.Apply(registry, LandscapeToolKind.Paint,
+            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.5f, paintTexture: texture);
+
+        touched.Should().Contain(cell);
+        // The brush sits on the cell centre: grid vertex (16, 16), which is quadrant 3's
+        // local (0, 0) — the layer is created there.
+        var painted = cell.Quadrants.Select(q => q?.Layers.FirstOrDefault(l => l.Texture.DiffusePath == "grass.dds"))
+            .FirstOrDefault(l => l is not null);
+        painted.Should().NotBeNull();
+        painted!.Opacity.Should().Contain(o => o > 0f);
+    }
+
+    [Fact]
+    public void Apply_Paint_OnFullQuadrant_ReplacesLeastPaintedLayer()
+    {
+        var cell = Cell(0, 0);
+        var layers = Enumerable.Range(0, TerrainQuadrant.MaxLayers).Select(i =>
+        {
+            var opacity = new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide];
+            opacity[0] = i == 3 ? 0.01f : 0.5f;   // layer 3 is the least painted
+            return new TerrainLayer(new TerrainTexture($"t{i}.dds"), opacity);
+        }).ToList();
+        cell.Quadrants[0] = new TerrainQuadrant { Base = new TerrainTexture("base.dds"), Layers = layers };
+        var registry = Registry(cell);
+        var texture = new TerrainTexture("new.dds");
+
         LandscapeBrush.Apply(registry, LandscapeToolKind.Paint,
-            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.1f)
-            .Should().BeEmpty();
+            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.5f, paintTexture: texture);
+
+        var quad = cell.Quadrants[0]!;
+        quad.Layers.Should().HaveCount(TerrainQuadrant.MaxLayers);
+        quad.Layers.Should().Contain(l => l.Texture.DiffusePath == "new.dds");
+        quad.Layers.Should().NotContain(l => l.Texture.DiffusePath == "t3.dds");
+    }
+
+    [Fact]
+    public void Apply_Erase_LowersOpacity_AndBaseErasesEverything()
+    {
+        var cell = Cell(0, 0);
+        var opacity = new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide];
+        opacity[0] = 0.8f;
+        cell.Quadrants[0] = new TerrainQuadrant
+        {
+            Base = new TerrainTexture("base.dds"),
+            Layers = [new TerrainLayer(new TerrainTexture("grass.dds"), opacity)],
+        };
+        var registry = Registry(cell);
+        var texture = new TerrainTexture("grass.dds");
+
+        // Erase the named layer at the quadrant's first vertex.
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Erase,
+            new System.Numerics.Vector3(0f, 0f, 0f), 128f, 1f, 0f, 0.5f, paintTexture: texture);
+        cell.Quadrants[0]!.Layers[0].Opacity[0].Should().BeLessThan(0.8f);
+
+        // Erase with no target (the base) wipes every layer at the vertex.
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Erase,
+            new System.Numerics.Vector3(0f, 0f, 0f), 128f, 1f, 0f, 5f, paintTexture: null);
+        cell.Quadrants[0]!.Layers[0].Opacity[0].Should().Be(0f);
+    }
+
+    [Fact]
+    public void Apply_Paint_KeepsVertexTotalAtMostOne()
+    {
+        var cell = Cell(0, 0);
+        var opacity = new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide];
+        opacity[0] = 1f;
+        cell.Quadrants[0] = new TerrainQuadrant
+        {
+            Base = new TerrainTexture("base.dds"),
+            Layers = [new TerrainLayer(new TerrainTexture("rock.dds"), opacity)],
+        };
+        var registry = Registry(cell);
+
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Paint,
+            new System.Numerics.Vector3(0f, 0f, 0f), 128f, 1f, 0f, 1f, paintTexture: new TerrainTexture("grass.dds"));
+
+        var quad = cell.Quadrants[0]!;
+        float total = quad.Layers.Sum(l => l.Opacity[0]);
+        total.Should().BeLessThanOrEqualTo(1.0001f);
+    }
+
+    [Fact]
+    public void Snapshot_RoundTrips_Heights_AndPaint()
+    {
+        var cell = Cell(0, 0);
+        cell.Heights[5] = 42f;
+        var opacity = new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide];
+        opacity[3] = 0.25f;
+        cell.Quadrants[1] = new TerrainQuadrant
+        {
+            Base = new TerrainTexture("base.dds"),
+            Layers = [new TerrainLayer(new TerrainTexture("grass.dds"), opacity)],
+        };
+
+        var snap = LandscapeCellSnapshot.Of(cell);
+        cell.Heights[5] = 0f;
+        cell.Quadrants[1] = null;
+        snap.RestoreInto(cell);
+
+        cell.Heights[5].Should().Be(42f);
+        cell.Quadrants[1].Should().NotBeNull();
+        cell.Quadrants[1]!.Base!.DiffusePath.Should().Be("base.dds");
+        cell.Quadrants[1]!.Layers[0].Opacity[3].Should().Be(0.25f);
+        snap.SameAs(LandscapeCellSnapshot.Of(cell)).Should().BeTrue();
     }
 }

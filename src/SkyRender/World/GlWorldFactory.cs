@@ -111,40 +111,52 @@ public static class GlWorldFactory
         var builtLayers = new IReadOnlyList<TerrainLayer>[4];
         for (int q = 0; q < 4; q++)
         {
-            var quad = cell.Quadrants[q];
-            int baseHandle = quad?.Base is { } b && loadTexture(b.DiffusePath) is { } h ? h : whiteTexture;
-            int? baseNormal = quad?.Base?.NormalPath is { Length: > 0 } bn ? loadTexture(bn) : null;
-
-            var layers = new List<TerrainLayer>();
-            var layerHandles = new List<int>();
-            var layerNormals = new List<int?>();
-            if (quad != null)
-            {
-                foreach (var layer in quad.Layers)
-                {
-                    if (layers.Count == TerrainQuadrant.MaxLayers) break;
-                    if (loadTexture(layer.Texture.DiffusePath) is not { } lh) continue;
-                    layers.Add(layer);
-                    layerHandles.Add(lh);
-                    layerNormals.Add(layer.Texture.NormalPath is { Length: > 0 } np ? loadTexture(np) : null);
-                }
-            }
-            builtLayers[q] = layers;
-
-            var data = WorldMeshBuilder.BuildTerrainQuadrant(cell, (TerrainQuadrantIndex)q, layers, options);
             var mesh = new GlMesh();
+            builtLayers[q] = BuildQuadrantLayers(cell, q, loadTexture, out int baseHandle, out int? baseNormal,
+                out var layerHandles, out var layerNormals);
+            var data = WorldMeshBuilder.BuildTerrainQuadrant(cell, (TerrainQuadrantIndex)q, builtLayers[q], options);
             UploadTerrain(mesh, data);
-            ApplyTerrainMaterial(mesh, baseHandle, layerHandles, options?.Blend ?? TerrainBlendMode.Over, baseNormal, layerNormals);
+            ApplyTerrainMaterial(mesh, baseHandle == 0 ? whiteTexture : baseHandle, layerHandles,
+                options?.Blend ?? TerrainBlendMode.Over, baseNormal, layerNormals);
             meshes.Add(mesh);
         }
         return new GlTerrainCell(cell, meshes, builtLayers);
+    }
+
+    /// <summary>Resolves one quadrant's drawable layers from the cell's live quadrant data:
+    /// the layers whose texture loads, in record order, at most <see cref="TerrainQuadrant.MaxLayers"/>.
+    /// Returns the list the mesh's weights and material are built against, and the texture
+    /// handles for the base and the layers.</summary>
+    private static IReadOnlyList<TerrainLayer> BuildQuadrantLayers(TerrainCell cell, int quadrant,
+        Func<string, int?> loadTexture, out int baseHandle, out int? baseNormal,
+        out List<int> layerHandles, out List<int?> layerNormals)
+    {
+        var quad = cell.Quadrants[quadrant];
+        baseHandle = quad?.Base is { } b && loadTexture(b.DiffusePath) is { } h ? h : 0;
+        baseNormal = quad?.Base?.NormalPath is { Length: > 0 } bn ? loadTexture(bn) : null;
+
+        var layers = new List<TerrainLayer>();
+        layerHandles = [];
+        layerNormals = [];
+        if (quad == null) return layers;
+        foreach (var layer in quad.Layers)
+        {
+            if (layers.Count == TerrainQuadrant.MaxLayers) break;
+            if (loadTexture(layer.Texture.DiffusePath) is not { } lh) continue;
+            layers.Add(layer);
+            layerHandles.Add(lh);
+            layerNormals.Add(layer.Texture.NormalPath is { Length: > 0 } np ? loadTexture(np) : null);
+        }
+        return layers;
     }
 
     /// <summary>Re-uploads one quadrant's mesh after an edit to the cell's heights or paint:
     /// rebuilds the quadrant's vertex data (positions, normals, layer weights) from the
     /// cell's live arrays and the layers the mesh was built with, and uploads into the
     /// existing mesh — no new GL objects. The material (textures, blend) is unchanged.
-    /// Call on the GL thread.</summary>
+    /// Call on the GL thread. For an edit that changed a quadrant's layer list (a paint
+    /// that added or replaced a layer), use <see cref="RefreshTerrain"/> instead: the
+    /// weights must rebuild against the new list and the material needs the new texture.</summary>
     public static void UpdateTerrainQuadrant(GlTerrainCell gpu, int quadrant, TerrainBuildOptions? options = null)
     {
         if (quadrant is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(quadrant));
@@ -156,6 +168,31 @@ public static class GlWorldFactory
         mesh.CpuPositions = data.Positions;
         mesh.CpuIndices = data.Indices;
         mesh.InvalidateLocalCenter();
+    }
+
+    /// <summary>Re-uploads a whole cell after a paint edit that changed its layer lists:
+    /// re-resolves each quadrant's drawable layers from the cell's live quadrant data
+    /// (loading any texture the quadrant gained), rebuilds and re-uploads every quadrant's
+    /// mesh and re-applies its material. Call on the GL thread, with the same texture
+    /// loader and white texture the cell was built with.</summary>
+    public static void RefreshTerrain(GlTerrainCell gpu, Func<string, int?> loadTexture, int whiteTexture,
+        TerrainBuildOptions? options = null)
+    {
+        for (int q = 0; q < 4; q++)
+        {
+            var layers = BuildQuadrantLayers(gpu.Cell, q, loadTexture, out int baseHandle, out int? baseNormal,
+                out var layerHandles, out var layerNormals);
+            gpu.Layers[q] = layers;
+            var mesh = gpu.Meshes[q];
+            var data = WorldMeshBuilder.BuildTerrainQuadrant(gpu.Cell, (TerrainQuadrantIndex)q, layers, options);
+            mesh.Upload(data.Vertices, data.Indices);
+            mesh.UploadLayerWeights(data.LayerWeights ?? new float[data.Positions.Length * TerrainQuadrant.MaxLayers]);
+            mesh.CpuPositions = data.Positions;
+            mesh.CpuIndices = data.Indices;
+            mesh.InvalidateLocalCenter();
+            ApplyTerrainMaterial(mesh, baseHandle == 0 ? whiteTexture : baseHandle, layerHandles,
+                options?.Blend ?? TerrainBlendMode.Over, baseNormal, layerNormals);
+        }
     }
 
     /// <inheritdoc cref="CreateTerrain(TerrainCell, Func{string, int?}, int, TerrainBuildOptions?)"/>

@@ -19,9 +19,9 @@ public enum LandscapeToolKind
     Flatten,
     /// <summary>Blends each vertex towards the average of its neighbours.</summary>
     Smooth,
-    /// <summary>Paints the selected texture's alpha layer up (paint-tools phase).</summary>
+    /// <summary>Paints the selected texture's layer up (the base texture erases every layer).</summary>
     Paint,
-    /// <summary>Paints the selected texture's alpha layer down (paint-tools phase).</summary>
+    /// <summary>Paints the selected texture's layer down.</summary>
     Erase,
 }
 
@@ -42,10 +42,10 @@ public sealed class LandscapeToolState
     /// where the stroke started (the session writes it; a host may overwrite it mid-stroke).</summary>
     public float FlattenHeight { get; set; }
 
-    /// <summary>Which texture the paint brushes work on: the index into a quadrant's texture
-    /// list (0 = the base texture, 1..8 = the alpha layers), as the demo's texture picker
-    /// presents them.</summary>
-    public int PaintTexture { get; set; }
+    /// <summary>The texture the paint brushes work on, as the host's texture picker presents
+    /// it. Null paints the base texture: every layer under the brush is erased. Only read
+    /// by the paint brushes.</summary>
+    public TerrainTexture? PaintTexture { get; set; }
 
     /// <summary>Where the brush sits on the terrain (Z-up world units), or null when the
     /// pointer is off the terrain or no tool is engaged. Updated every frame.</summary>
@@ -55,11 +55,74 @@ public sealed class LandscapeToolState
     public bool StrokeActive { get; internal set; }
 }
 
+/// <summary>One cell's editable state, captured for undo: the height grid and, per
+/// quadrant, the base texture and the layer list with cloned opacity arrays.</summary>
+public sealed class LandscapeCellSnapshot
+{
+    private readonly (TerrainTexture? Base, TerrainLayer[] Layers)?[] _quadrants = new (TerrainTexture?, TerrainLayer[])?[4];
+
+    /// <summary>The captured height grid (never mutated after capture).</summary>
+    public float[] Heights { get; }
+
+    private LandscapeCellSnapshot(float[] heights) => Heights = heights;
+
+    public static LandscapeCellSnapshot Of(TerrainCell cell)
+    {
+        var snap = new LandscapeCellSnapshot((float[])cell.Heights.Clone());
+        for (int q = 0; q < 4; q++)
+        {
+            var quad = cell.Quadrants[q];
+            if (quad is null) continue;
+            snap._quadrants[q] = (quad.Base,
+                quad.Layers.Select(l => new TerrainLayer(l.Texture, (float[])l.Opacity.Clone())).ToArray());
+        }
+        return snap;
+    }
+
+    /// <summary>Writes the snapshot back into the cell: heights and, per quadrant, a fresh
+    /// <see cref="TerrainQuadrant"/> carrying the captured base and layers (the same
+    /// opacity arrays the snapshot cloned, so a restore is exact).</summary>
+    public void RestoreInto(TerrainCell cell)
+    {
+        Array.Copy(Heights, cell.Heights, Heights.Length);
+        for (int q = 0; q < 4; q++)
+            cell.Quadrants[q] = _quadrants[q] is { } snap
+                ? new TerrainQuadrant { Base = snap.Base, Layers = snap.Layers }
+                : null;
+    }
+
+    /// <summary>True when the two snapshots carry the same heights and the same paint
+    /// (per quadrant: the same base, the same layer textures, the same opacities) — the
+    /// stroke-end filter that keeps unchanged cells out of the undo stack.</summary>
+    public bool SameAs(LandscapeCellSnapshot other)
+    {
+        if (other is null) return false;
+        if (!Heights.AsSpan().SequenceEqual(other.Heights)) return false;
+        for (int q = 0; q < 4; q++)
+        {
+            var a = _quadrants[q]; var b = other._quadrants[q];
+            if (a is null != b is null) return false;
+            if (a is not { } sa) continue;
+            var sb = b!.Value;
+            if (!ReferenceEquals(sa.Base, sb.Base)) return false;
+            if (sa.Layers.Length != sb.Layers.Length) return false;
+            for (int li = 0; li < sa.Layers.Length; li++)
+            {
+                if (!string.Equals(sa.Layers[li].Texture.DiffusePath, sb.Layers[li].Texture.DiffusePath,
+                    StringComparison.OrdinalIgnoreCase)) return false;
+                if (!sa.Layers[li].Opacity.AsSpan().SequenceEqual(sb.Layers[li].Opacity)) return false;
+            }
+        }
+        return true;
+    }
+}
+
 /// <summary>The landscape brush: applies a tool to every vertex under its circle, with a
 /// smoothstep falloff from the centre. Height writes go through
 /// <see cref="WriteHeight"/>, which keeps the shared edge vertices of neighbouring cells
-/// in step (vertex 32 of a cell is vertex 0 of its neighbour), and reports every cell it
-/// touched so the caller re-uploads the right quadrant meshes.</summary>
+/// in step (vertex 32 of a cell is vertex 0 of its neighbour); paint writes go through the
+/// same shared-vertex rule across cells and quadrants. Both report every cell they
+/// touched so the caller re-uploads the right meshes.</summary>
 public static class LandscapeBrush
 {
     /// <summary>Height change per second at full strength and falloff, in world units.</summary>
@@ -67,18 +130,23 @@ public static class LandscapeBrush
     /// <summary>How fast Flatten and Smooth close the gap to their target per second at
     /// full strength (an exponential approach: 8 ≈ half the gap every ~87 ms).</summary>
     public const float BlendRate = 8f;
+    /// <summary>Opacity change per second at full strength and falloff.</summary>
+    public const float PaintRate = 2.5f;
 
-    /// <summary>Applies one brush step. Returns the cells whose heights changed this call
-    /// (the caller re-uploads their quadrant meshes and, at stroke end, snapshots them for
-    /// undo). <paramref name="before"/> collects each cell's untouched heights the first
-    /// time the brush modifies it — pass the stroke's snapshot dictionary.</summary>
+    /// <summary>Applies one brush step. Returns the cells whose data changed this call
+    /// (the caller re-uploads their meshes). <paramref name="before"/> captures each
+    /// candidate cell's untouched state the first time the brush runs over it — pass the
+    /// stroke's snapshot dictionary. <paramref name="structureChanged"/> collects the cells
+    /// whose quadrant layer lists changed (a paint created or replaced a layer): their
+    /// meshes need a material refresh, not just a weight re-upload.</summary>
     public static HashSet<TerrainCell> Apply(LandscapeRegistry registry, LandscapeToolKind kind,
         System.Numerics.Vector3 centre, float radius, float strength, float flattenHeight, float dt,
-        Dictionary<TerrainCell, float[]>? before = null)
+        TerrainTexture? paintTexture = null,
+        Dictionary<TerrainCell, LandscapeCellSnapshot>? before = null,
+        HashSet<TerrainCell>? structureChanged = null)
     {
         var touched = new HashSet<TerrainCell>();
-        if (kind is LandscapeToolKind.None or LandscapeToolKind.Paint or LandscapeToolKind.Erase) return touched;
-        if (radius <= 0f || strength <= 0f || dt <= 0f) return touched;
+        if (kind == LandscapeToolKind.None || radius <= 0f || strength <= 0f || dt <= 0f) return touched;
 
         var candidates = registry.Under(new System.Numerics.Vector2(centre.X, centre.Y), radius).ToList();
 
@@ -86,7 +154,32 @@ public static class LandscapeBrush
         // neighbour's pass would otherwise be captured as the cell's "before".
         if (before is not null)
             foreach (var entry in candidates)
-                if (!before.ContainsKey(entry.Cell)) before[entry.Cell] = (float[])entry.Cell.Heights.Clone();
+                if (!before.ContainsKey(entry.Cell)) before[entry.Cell] = LandscapeCellSnapshot.Of(entry.Cell);
+
+        if (kind is LandscapeToolKind.Paint or LandscapeToolKind.Erase)
+        {
+            // A world vertex shared by several cells (and quadrants) must be painted once,
+            // not once per copy: deduplicate on the vertex's world grid position.
+            var painted = new HashSet<(int, int)>();
+            foreach (var entry in candidates)
+            {
+                var cell = entry.Cell;
+                for (int y = 0; y < TerrainCell.Side; y++)
+                    for (int x = 0; x < TerrainCell.Side; x++)
+                    {
+                        var vertex = cell.VertexPosition(x, y);
+                        float dx = vertex.X - centre.X, dy = vertex.Y - centre.Y;
+                        float d = MathF.Sqrt(dx * dx + dy * dy);
+                        if (d >= radius) continue;
+                        if (!painted.Add(((int)vertex.X, (int)vertex.Y))) continue;
+                        float t = 1f - d / radius;
+                        float falloff = t * t * (3f - 2f * t);
+                        PaintVertex(registry, vertex.X, vertex.Y, kind, paintTexture,
+                            strength * falloff * PaintRate * dt, touched, structureChanged);
+                    }
+            }
+            return touched;
+        }
 
         foreach (var entry in candidates)
         {
@@ -113,7 +206,7 @@ public static class LandscapeBrush
                         _ => h,
                     };
                     if (MathF.Abs(target - h) < 1e-4f) continue;
-                    WriteHeight(registry, cell, x, y, target);
+                    WriteHeight(registry, cell, x, y, target, touched);
                     changed = true;
                 }
             }
@@ -165,25 +258,125 @@ public static class LandscapeBrush
         if (x == last && y == 0) Write(registry.At(cell.GridX + 1, cell.GridY - 1)?.Cell, 0, last);
         if (x == 0 && y == 0) Write(registry.At(cell.GridX - 1, cell.GridY - 1)?.Cell, last, last);
     }
+
+    /// <summary>Paints one world vertex into every cell and quadrant that shares it: the
+    /// vertex's own cell's quadrant, plus the border neighbours' matching quadrants (a
+    /// cell edge vertex is painted in both cells' LAND data, or the seam shows).</summary>
+    private static void PaintVertex(LandscapeRegistry registry, float wx, float wy, LandscapeToolKind kind,
+        TerrainTexture? texture, float delta, HashSet<TerrainCell> touched, HashSet<TerrainCell>? structureChanged)
+    {
+        int gx = (int)MathF.Floor(wx / TerrainCell.CellSize), gy = (int)MathF.Floor(wy / TerrainCell.CellSize);
+        int lx = (int)MathF.Round((wx - gx * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
+        int ly = (int)MathF.Round((wy - gy * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
+        int last = TerrainCell.Side - 1;
+
+        void Paint(TerrainCell? cell, int vx, int vy)
+        {
+            if (cell is null) return;
+            int q = (vy >= 16 ? 2 : 0) + (vx >= 16 ? 1 : 0);
+            PaintQuadrantVertex(cell, q, vx - (q & 1) * 16, vy - (q >= 2 ? 16 : 0), kind, texture, delta,
+                touched, structureChanged);
+        }
+
+        Paint(registry.At(gx, gy)?.Cell, lx, ly);
+        if (lx == last) Paint(registry.At(gx + 1, gy)?.Cell, 0, ly);
+        if (lx == 0) Paint(registry.At(gx - 1, gy)?.Cell, last, ly);
+        if (ly == last) Paint(registry.At(gx, gy + 1)?.Cell, lx, 0);
+        if (ly == 0) Paint(registry.At(gx, gy - 1)?.Cell, lx, last);
+        if (lx == last && ly == last) Paint(registry.At(gx + 1, gy + 1)?.Cell, 0, 0);
+        if (lx == 0 && ly == last) Paint(registry.At(gx - 1, gy + 1)?.Cell, last, 0);
+        if (lx == last && ly == 0) Paint(registry.At(gx + 1, gy - 1)?.Cell, 0, last);
+        if (lx == 0 && ly == 0) Paint(registry.At(gx - 1, gy - 1)?.Cell, last, last);
+    }
+
+    /// <summary>Applies the paint tool to one quadrant-local vertex. Paint raises the
+    /// target texture's layer opacity and scales the other layers down so the vertex's
+    /// total stays at most 1; a texture with no layer in the quadrant gains one (a fresh
+    /// quadrant slot takes it, a full one gives up its least-painted layer). Erase lowers
+    /// the target layer's opacity; with no target texture (the base), every layer is
+    /// erased — the base texture shows through.</summary>
+    private static void PaintQuadrantVertex(TerrainCell cell, int q, int lx, int ly, LandscapeToolKind kind,
+        TerrainTexture? texture, float delta, HashSet<TerrainCell> touched, HashSet<TerrainCell>? structureChanged)
+    {
+        var quad = cell.Quadrants[q];
+        if (quad is null) return;
+        int i = ly * TerrainCell.QuadrantSide + lx;
+        touched.Add(cell);
+
+        bool Matches(TerrainLayer layer) =>
+            texture is null || string.Equals(layer.Texture.DiffusePath, texture.DiffusePath, StringComparison.OrdinalIgnoreCase);
+
+        if (kind == LandscapeToolKind.Erase)
+        {
+            foreach (var layer in quad.Layers)
+                if (Matches(layer))
+                    layer.Opacity[i] = MathF.Max(0f, layer.Opacity[i] - delta);
+            return;
+        }
+
+        // Paint: find or create the target texture's layer.
+        var target = quad.Layers.FirstOrDefault(Matches);
+        if (target is null)
+        {
+            if (texture is null) return;   // the base is already what shows
+            var layers = quad.Layers.ToList();
+            if (layers.Count < TerrainQuadrant.MaxLayers)
+            {
+                target = new TerrainLayer(texture, new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide]);
+                layers.Add(target);
+            }
+            else
+            {
+                // The quadrant is full: the least-painted layer gives way.
+                int victim = 0;
+                float lowest = float.MaxValue;
+                for (int li = 0; li < layers.Count; li++)
+                {
+                    float total = layers[li].Opacity.Sum();
+                    if (total < lowest) { lowest = total; victim = li; }
+                }
+                target = new TerrainLayer(texture, new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide]);
+                layers[victim] = target;
+            }
+            cell.Quadrants[q] = new TerrainQuadrant { Base = quad.Base, Layers = layers };
+            structureChanged?.Add(cell);
+        }
+
+        float o = MathF.Min(1f, target.Opacity[i] + delta);
+        target.Opacity[i] = o;
+        // Keep the vertex's total at most 1: scale the other layers down by what the
+        // target's gain crowds out.
+        float others = 0f;
+        foreach (var layer in cell.Quadrants[q]!.Layers)
+            if (!ReferenceEquals(layer, target)) others += layer.Opacity[i];
+        float room = 1f - o;
+        if (others > room && others > 0f)
+        {
+            float scale = room / others;
+            foreach (var layer in cell.Quadrants[q]!.Layers)
+                if (!ReferenceEquals(layer, target)) layer.Opacity[i] *= scale;
+        }
+    }
 }
 
-/// <summary>A finished landscape stroke: every touched cell's heights before and after.
-/// Undo and redo write the snapshots back and re-upload the touched cells' quadrant
-/// meshes, so the reversal is visible immediately and the host's record sync (which reads
-/// the cell's arrays through the landscape API) sees the same data either way.</summary>
+/// <summary>A finished landscape stroke: every touched cell's state before and after.
+/// Undo and redo write the snapshots back, re-upload the touched cells' quadrant meshes
+/// (quadrants whose layer list changed are left to the host's landscape-changed handler,
+/// which re-resolves layers, materials and weights) and raise the change event, so the
+/// host's record sync sees the reversal like any other edit.</summary>
 public sealed class LandscapeEdit : IViewportEdit
 {
     private sealed class Entry
     {
         public required TerrainCell Cell;
         public required GlTerrainCell Gpu;
-        public required float[] Before;
-        public required float[] After;
+        public required LandscapeCellSnapshot Before;
+        public required LandscapeCellSnapshot After;
     }
 
     private readonly List<Entry> _entries;
 
-    public LandscapeEdit(List<(TerrainCell Cell, GlTerrainCell Gpu, float[] Before, float[] After)> entries) =>
+    public LandscapeEdit(List<(TerrainCell Cell, GlTerrainCell Gpu, LandscapeCellSnapshot Before, LandscapeCellSnapshot After)> entries) =>
         _entries = entries.Select(e => new Entry { Cell = e.Cell, Gpu = e.Gpu, Before = e.Before, After = e.After }).ToList();
 
     public string Label => _entries.Count == 1 ? $"Sculpt terrain {_entries[0].Cell.GridX}, {_entries[0].Cell.GridY}"
@@ -199,10 +392,28 @@ public sealed class LandscapeEdit : IViewportEdit
         foreach (var e in _entries) Restore(session, e, e.After);
     }
 
-    private static void Restore(ViewportSession session, Entry e, float[] heights)
+    private static void Restore(ViewportSession session, Entry e, LandscapeCellSnapshot snap)
     {
-        Array.Copy(heights, e.Cell.Heights, heights.Length);
-        for (int q = 0; q < 4; q++) GlWorldFactory.UpdateTerrainQuadrant(e.Gpu, q);
+        snap.RestoreInto(e.Cell);
+        for (int q = 0; q < 4; q++)
+        {
+            // A quadrant whose layer list no longer matches what its mesh was built with
+            // needs the host's refresh (new texture handles); a plain height or opacity
+            // change re-uploads in place.
+            if (!SameLayers(e.Cell.Quadrants[q], e.Gpu.Layers[q]))
+                continue;
+            GlWorldFactory.UpdateTerrainQuadrant(e.Gpu, q);
+        }
         session.RaiseLandscapeChanged(e.Cell);
+    }
+
+    private static bool SameLayers(TerrainQuadrant? quad, IReadOnlyList<TerrainLayer> built)
+    {
+        if (quad is null) return built.Count == 0;
+        if (quad.Layers.Count != built.Count) return false;
+        for (int i = 0; i < quad.Layers.Count; i++)
+            if (!string.Equals(quad.Layers[i].Texture.DiffusePath, built[i].Texture.DiffusePath, StringComparison.OrdinalIgnoreCase))
+                return false;
+        return true;
     }
 }

@@ -685,11 +685,13 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     // ---- landscape tool ----
 
     /// <summary>One stroke in progress: the cells under the brush when it started (and any
-    /// the brush reached later), their untouched heights (snapshotted lazily, the first
-    /// time the brush modifies each cell) and the height Flatten drags towards.</summary>
+    /// the brush reached later), their untouched state (snapshotted lazily, the first time
+    /// the brush runs over each cell), the height Flatten drags towards and the cells
+    /// whose layer lists changed (their meshes need the host's material refresh).</summary>
     private sealed class LandscapeStroke
     {
-        public readonly Dictionary<SkyRender.World.TerrainCell, float[]> Before = [];
+        public readonly Dictionary<SkyRender.World.TerrainCell, LandscapeCellSnapshot> Before = [];
+        public readonly HashSet<SkyRender.World.TerrainCell> StructureChanged = [];
         public float FlattenHeight;
     }
 
@@ -734,10 +736,15 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     {
         var tool = LandscapeTool;
         var touched = LandscapeBrush.Apply(Landscape, tool.Kind, centre, tool.Radius, tool.Strength,
-            stroke.FlattenHeight, dt, stroke.Before);
+            stroke.FlattenHeight, dt, tool.PaintTexture, stroke.Before, stroke.StructureChanged);
         foreach (var cell in touched)
             if (Landscape.Entries.FirstOrDefault(e => e.Cell == cell) is { } entry)
                 for (int q = 0; q < 4; q++) SkyRender.World.GlWorldFactory.UpdateTerrainQuadrant(entry.Gpu, q);
+        // A paint that created or replaced a layer needs the host's material refresh (new
+        // texture handles) — raise now, so the new layer shows while the stroke continues.
+        foreach (var cell in stroke.StructureChanged)
+            RaiseLandscapeChanged(cell);
+        stroke.StructureChanged.Clear();
     }
 
     private void EndLandscapeStroke()
@@ -747,14 +754,14 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         LandscapeTool.StrokeActive = false;
         _navigation.DragSuppressed = false;
 
-        var entries = new List<(SkyRender.World.TerrainCell, SkyRender.World.GlTerrainCell, float[], float[])>();
+        var entries = new List<(SkyRender.World.TerrainCell, SkyRender.World.GlTerrainCell, LandscapeCellSnapshot, LandscapeCellSnapshot)>();
         foreach (var (cell, before) in stroke.Before)
         {
-            var after = (float[])cell.Heights.Clone();
-            if (after.AsSpan().SequenceEqual(before.AsSpan())) continue;
+            var after = LandscapeCellSnapshot.Of(cell);
+            if (after.SameAs(before)) continue;
             if (Landscape.Entries.FirstOrDefault(e => e.Cell == cell) is not { } entry) continue;
             entries.Add((cell, entry.Gpu, before, after));
-            LandscapeChanged?.Invoke(cell);
+            RaiseLandscapeChanged(cell);
         }
         if (entries.Count > 0) PushEdit(new LandscapeEdit(entries));
     }

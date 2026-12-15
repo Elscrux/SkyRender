@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -135,6 +136,17 @@ internal sealed class CellViewport : SkyRenderGlControl
         InputSink = _viewport;
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
+
+        // A paint stroke that created or replaced a layer (and any undo/redo of one) needs
+        // the quadrant meshes' materials re-resolved against the cell's live layer lists —
+        // new texture handles come from this scene's texture manager.
+        _viewport.LandscapeChanged += cell =>
+        {
+            foreach (var entry in _viewport.Landscape.Entries)
+                if (entry.Cell == cell && _scene is { } scene)
+                    GlWorldFactory.RefreshTerrain(entry.Gpu, GlWorldFactory.LoaderFor(scene.Textures),
+                        scene.Textures.WhiteTexture);
+        };
 
         // Dear ImGui: the landscape tool's in-viewport window. Initialized with the scene's
         // context current; rendered after the scene each frame; the input handlers below
@@ -349,6 +361,31 @@ internal sealed class CellViewport : SkyRenderGlControl
         base.OnPointerWheelChanged(e);
     }
 
+    /// <summary>The paint texture picker's state: the cell the choices were built from and
+    /// the deduplicated texture list (base first, then every layer texture).</summary>
+    private int _paintCellX = int.MinValue, _paintCellY = int.MinValue;
+    private readonly List<(string Label, TerrainTexture? Texture)> _paintChoices = [];
+
+    private void RefreshPaintChoices(int gx, int gy)
+    {
+        _paintCellX = gx;
+        _paintCellY = gy;
+        _paintChoices.Clear();
+        _paintChoices.Add(("Base", null));
+        var entry = _viewport?.Landscape.At(gx, gy);
+        if (entry is null) return;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var quad in entry.Cell.Quadrants)
+        {
+            if (quad?.Base is { } b && seen.Add(b.DiffusePath))
+                _paintChoices.Add((Path.GetFileNameWithoutExtension(b.DiffusePath), b));
+            if (quad is null) continue;
+            foreach (var layer in quad.Layers)
+                if (seen.Add(layer.Texture.DiffusePath))
+                    _paintChoices.Add((Path.GetFileNameWithoutExtension(layer.Texture.DiffusePath), layer.Texture));
+        }
+    }
+
     /// <summary>The landscape tool's in-viewport window (Dear ImGui). Reads and writes the
     /// session's landscape tool directly — both run on the GL thread.</summary>
     private void LandscapeWindow()
@@ -373,12 +410,27 @@ internal sealed class CellViewport : SkyRenderGlControl
         ImGui.NewLine();
         ToolButton(LandscapeToolKind.Flatten, "Flatten");
         ToolButton(LandscapeToolKind.Smooth, "Smooth");
-        ImGui.BeginDisabled();
-        ImGui.Button("Paint", new NVector2(52, 0));
-        ImGui.SameLine();
-        ImGui.Button("Erase", new NVector2(52, 0));
-        ImGui.EndDisabled();
-        ImGui.TextDisabled("paint brushes come with the paint phase");
+        ImGui.NewLine();
+        ToolButton(LandscapeToolKind.Paint, "Paint");
+        ToolButton(LandscapeToolKind.Erase, "Erase");
+        ImGui.NewLine();
+
+        // The paint target: the textures the cell under the cursor carries (base first).
+        // Selecting the base paints "no layer": every layer under the brush is erased.
+        if (tool.Cursor is { } paintCursor)
+        {
+            int gx = (int)MathF.Floor(paintCursor.X / 4096f), gy = (int)MathF.Floor(paintCursor.Y / 4096f);
+            if ((_paintCellX, _paintCellY) != (gx, gy)) RefreshPaintChoices(gx, gy);
+        }
+        if (_paintChoices.Count > 0)
+        {
+            int current = Math.Max(0, _paintChoices.FindIndex(c => c.Texture == tool.PaintTexture
+                || (c.Texture is null && tool.PaintTexture is null)));
+            if (ImGui.Combo("Texture", ref current, _paintChoices.Select(c => c.Label).ToArray(), _paintChoices.Count)
+                && current >= 0)
+                tool.PaintTexture = _paintChoices[current].Texture;
+        }
+        else ImGui.TextDisabled("Texture: hover terrain to list");
 
         ImGui.Separator();
         float radius = tool.Radius;
