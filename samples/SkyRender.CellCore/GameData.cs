@@ -335,6 +335,21 @@ internal sealed class GameData : IDisposable
 
     public string PluginName(int mod) => Mods[mod].ModKey.FileName;
 
+    /// <summary>The winning version of every landscape texture (LTEX) in the load order.
+    /// The paint picker lists these; the walk resolves each to its texture set through the
+    /// same cache the brushes and the record write-back use.</summary>
+    public IEnumerable<ILandscapeTextureGetter> LandscapeTextures
+    {
+        get
+        {
+            var byKey = new Dictionary<FormKey, ILandscapeTextureGetter>();
+            foreach (var mod in Mods)
+                foreach (var ltex in mod.LandscapeTextures)
+                    byKey[ltex.FormKey] = ltex;
+            return byKey.Values;
+        }
+    }
+
     /// <summary>The winning record of a FormKey, as <typeparamref name="T"/>, or null.</summary>
     public T? Resolve<T>(FormKey key) where T : class, Mutagen.Bethesda.Plugins.Records.IMajorRecordGetter
         => !key.IsNull && Links.TryResolve<T>(key, out var rec) ? rec : null;

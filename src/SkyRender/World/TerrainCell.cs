@@ -111,8 +111,11 @@ public enum TerrainQuadrantIndex
 /// <summary>What one quadrant is painted with: a base texture and alpha layers in record order.</summary>
 public sealed class TerrainQuadrant
 {
-    /// <summary>Maximum alpha layers drawn per quadrant; later layers are ignored.</summary>
-    public const int MaxLayers = 8;
+    /// <summary>Maximum alpha layers per quadrant: the engine blends at most six landscape
+    /// textures per quadrant and the base texture is one of them, so at most five alpha
+    /// layers on top of it. Later layers are ignored (the paint brush replaces the
+    /// least-painted one when the quadrant is full).</summary>
+    public const int MaxLayers = 5;
 
     /// <summary>The base texture, or null to draw the base white. The host picks the fallback: Skyrim draws its
     /// default landscape texture (<c>textures\landscape\dirt02.dds</c>) for a quadrant with no base layer or a

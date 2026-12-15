@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Mutagen.Bethesda.Plugins;
 using SkyRender;
 using SkyRender.World;
 
@@ -66,6 +67,11 @@ internal sealed class SceneLoader
     /// <summary>Writes landscape edits back into LAND records (a patch plugin, exported on
     /// close — the loaded plugins are never modified).</summary>
     public LandWriter LandWriter { get; }
+
+    /// <summary>Resolves a landscape texture record (LTEX) to its texture set through the
+    /// walk's cache — the same instances the brushes and the record write-back use, so a
+    /// texture picked from the load order is found by the write-back's reverse lookup.</summary>
+    public TerrainTexture LandscapeTexture(FormKey? key) => _walk.Texture(key);
 
     /// <summary>Distant LOD reaches about 100 cells, the render distance the game is commonly set to
     /// draw everything at; it is also the camera's far plane while LOD is on.</summary>

@@ -363,29 +363,22 @@ internal sealed class CellViewport : SkyRenderGlControl
         base.OnPointerWheelChanged(e);
     }
 
-    /// <summary>The paint texture picker's state: the cell the choices were built from and
-    /// the deduplicated texture list (base first, then every layer texture).</summary>
-    private int _paintCellX = int.MinValue, _paintCellY = int.MinValue;
+    /// <summary>The paint texture picker's state: every landscape texture (LTEX) in the load
+    /// order, resolved once on first use, plus the search box's text. The dropdown lists the
+    /// entries whose label matches the search; "Base" (a null texture) stays first.</summary>
     private readonly List<(string Label, TerrainTexture? Texture)> _paintChoices = [];
+    private string _paintSearch = "";
+    private bool _paintChoicesLoaded;
 
-    private void RefreshPaintChoices(int gx, int gy)
+    private void RefreshPaintChoices()
     {
-        _paintCellX = gx;
-        _paintCellY = gy;
+        _paintChoicesLoaded = true;
         _paintChoices.Clear();
         _paintChoices.Add(("Base", null));
-        var entry = _viewport?.Landscape.At(gx, gy);
-        if (entry is null) return;
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var quad in entry.Cell.Quadrants)
-        {
-            if (quad?.Base is { } b && seen.Add(b.DiffusePath))
-                _paintChoices.Add((Path.GetFileNameWithoutExtension(b.DiffusePath), b));
-            if (quad is null) continue;
-            foreach (var layer in quad.Layers)
-                if (seen.Add(layer.Texture.DiffusePath))
-                    _paintChoices.Add((Path.GetFileNameWithoutExtension(layer.Texture.DiffusePath), layer.Texture));
-        }
+        _paintChoices.AddRange(_session.Game.LandscapeTextures
+            .Select(ltex => (Label: ltex.EditorID ?? ltex.FormKey.ToString(),
+                Texture: _session.Loader.LandscapeTexture(ltex.FormKey)))
+            .OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>The landscape tool's in-viewport window (Dear ImGui). Reads and writes the
@@ -417,22 +410,25 @@ internal sealed class CellViewport : SkyRenderGlControl
         ToolButton(LandscapeToolKind.Erase, "Erase");
         ImGui.NewLine();
 
-        // The paint target: the textures the cell under the cursor carries (base first).
-        // Selecting the base paints "no layer": every layer under the brush is erased.
-        if (tool.Cursor is { } paintCursor)
-        {
-            int gx = (int)MathF.Floor(paintCursor.X / 4096f), gy = (int)MathF.Floor(paintCursor.Y / 4096f);
-            if ((_paintCellX, _paintCellY) != (gx, gy)) RefreshPaintChoices(gx, gy);
-        }
-        if (_paintChoices.Count > 0)
-        {
-            int current = Math.Max(0, _paintChoices.FindIndex(c => c.Texture == tool.PaintTexture
-                || (c.Texture is null && tool.PaintTexture is null)));
-            if (ImGui.Combo("Texture", ref current, _paintChoices.Select(c => c.Label).ToArray(), _paintChoices.Count)
-                && current >= 0)
-                tool.PaintTexture = _paintChoices[current].Texture;
-        }
-        else ImGui.TextDisabled("Texture: hover terrain to list");
+        // The paint target: every landscape texture (LTEX) in the load order, narrowed by
+        // the search box. Selecting the base paints "no layer": every layer under the brush
+        // is erased.
+        if (!_paintChoicesLoaded) RefreshPaintChoices();
+        ImGui.InputText("Search", ref _paintSearch, 64);
+        var search = _paintSearch.Trim();
+        var matches = string.IsNullOrEmpty(search)
+            ? _paintChoices
+            : _paintChoices.Where(c => c.Texture is null
+                || c.Label.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
+        int matchIndex = Math.Max(0, matches.FindIndex(c => c.Texture == tool.PaintTexture
+            || (c.Texture is null && tool.PaintTexture is null)));
+        if (ImGui.Combo("Texture", ref matchIndex, matches.Select(c => c.Label).ToArray(), matches.Count)
+            && matchIndex >= 0 && matchIndex < matches.Count)
+            tool.PaintTexture = matches[matchIndex].Texture;
+        if (tool.PaintTexture is { } painted)
+            ImGui.TextDisabled(painted.DiffusePath);
+        else
+            ImGui.TextDisabled("paints the base: erases layers");
 
         ImGui.Separator();
         float radius = tool.Radius;

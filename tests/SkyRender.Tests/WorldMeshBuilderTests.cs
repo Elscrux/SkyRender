@@ -119,16 +119,17 @@ public class WorldMeshBuilderTests
 
         // Square (0, 0) of the quadrant is cell square (16, 0). Its first triangle is
         // (16,0)-(17,0)-(17,1): corners 00, 10, 11.
-        d.LayerWeights![0 * 8].Should().Be(0f);
-        d.LayerWeights[1 * 8].Should().Be(0.5f);
-        d.LayerWeights[2 * 8].Should().Be(0.25f);
+        int stride = TerrainQuadrant.MaxLayers;
+        d.LayerWeights![0 * stride].Should().Be(0f);
+        d.LayerWeights[1 * stride].Should().Be(0.5f);
+        d.LayerWeights[2 * stride].Should().Be(0.25f);
         Pos(d, 1).X.Should().Be(17 * 128f);
         // Second triangle (16,0)-(17,1)-(16,1): corners 00, 11, 01.
-        d.LayerWeights[3 * 8].Should().Be(0f);
-        d.LayerWeights[4 * 8].Should().Be(0.25f);
-        d.LayerWeights[5 * 8].Should().Be(0f);
+        d.LayerWeights[3 * stride].Should().Be(0f);
+        d.LayerWeights[4 * stride].Should().Be(0.25f);
+        d.LayerWeights[5 * stride].Should().Be(0f);
         // Unused layer slots stay zero.
-        d.LayerWeights[1 * 8 + 1].Should().Be(0f);
+        d.LayerWeights[1 * stride + 1].Should().Be(0f);
     }
 
     [Fact]

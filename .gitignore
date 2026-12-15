@@ -18,3 +18,5 @@ artifacts/
 
 # Test results
 TestResults/
+
+imgui.ini

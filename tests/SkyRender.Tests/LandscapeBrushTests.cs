@@ -12,6 +12,14 @@ public class LandscapeBrushTests
 {
     private static TerrainCell Cell(int gx, int gy) => new(gx, gy, new float[TerrainCell.Side * TerrainCell.Side]);
 
+    [Fact]
+    public void Quadrant_LayerLimit_IsFiveAlphaLayersOverTheBase()
+    {
+        // The engine blends at most six landscape textures per quadrant and the base
+        // texture is one of them, so at most five alpha layers on top of it.
+        TerrainQuadrant.MaxLayers.Should().Be(5);
+    }
+
     private static LandscapeRegistry Registry(params TerrainCell[] cells)
     {
         var registry = new LandscapeRegistry();

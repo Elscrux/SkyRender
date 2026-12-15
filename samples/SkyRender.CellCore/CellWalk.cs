@@ -432,9 +432,11 @@ internal sealed class CellWalk
         return null;
     }
 
-    /// <summary>A landscape texture (LTEX) as its diffuse, normal map and grasses; a missing or zero
-    /// reference is the engine's default ground.</summary>
-    private TerrainTexture Texture(FormKey? ltex)
+    /// <summary>A landscape texture (LTEX) as its diffuse, normal map and grasses, resolved
+    /// through the walk's cache so the paint picker, the brushes and the record write-back
+    /// all share one instance per record (the write-back finds the record by the instance).
+    /// A missing or zero reference is the engine's default ground.</summary>
+    public TerrainTexture Texture(FormKey? ltex)
     {
         if (ltex is not { } key) return new TerrainTexture(DefaultLandDiffuse);
         if (_landTextures.TryGetValue(key, out var cached)) return cached;
