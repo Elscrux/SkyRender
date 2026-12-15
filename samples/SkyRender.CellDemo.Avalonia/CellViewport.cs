@@ -137,16 +137,15 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
-        // A paint stroke that created or replaced a layer (and any undo/redo of one) needs
-        // the quadrant meshes' materials re-resolved against the cell's live layer lists —
-        // new texture handles come from this scene's texture manager.
+        // A landscape edit re-uploads the cell's terrain quadrants (heights and paint
+        // weights) and re-places the cell's grass, which grows by height, slope and paint.
+        // The record write-back: the cell's LAND override in the patch plugin.
         _viewport.LandscapeChanged += cell =>
         {
-            foreach (var entry in _viewport.Landscape.Entries)
-                if (entry.Cell == cell && _scene is { } scene)
-                    GlWorldFactory.RefreshTerrain(entry.Gpu, GlWorldFactory.LoaderFor(scene.Textures),
-                        scene.Textures.WhiteTexture);
-            // And the record write-back: the cell's LAND override in the patch plugin.
+            if (_scene is { } scene && _viewport.Landscape.Entries.Any(e => e.Cell == cell))
+                scene.RefreshLandscape(cell);
+            else
+                _streamer?.RefreshLandscape(cell.GridX, cell.GridY);
             _session.Loader.LandWriter.Sync(cell);
         };
 

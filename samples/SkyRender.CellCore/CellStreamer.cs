@@ -80,6 +80,17 @@ internal sealed class CellStreamer : IDisposable
     {
         get { lock (_lock) return _scenes.TryGetValue(_center, out var scene) ? scene.Scene.Data : null; }
     }
+
+    /// <summary>Applies a landscape edit to the scene that carries the cell at these grid
+    /// coordinates: re-uploads its terrain quadrants and re-places its grass. A cell that is
+    /// not loaded (or not yet installed) is a no-op. GL thread.</summary>
+    public void RefreshLandscape(int gridX, int gridY)
+    {
+        GlScene? scene;
+        lock (_lock) _scenes.TryGetValue((gridX, gridY), out scene);
+        if (scene?.Scene.Data.Terrain.FirstOrDefault(c => c.GridX == gridX && c.GridY == gridY) is { } cell)
+            scene.RefreshLandscape(cell);
+    }
     private bool _followCamera;
     public int LoadedCount { get { lock (_lock) return _scenes.Count; } }
     public int PendingCount { get { lock (_lock) return _queue.Count + _preparing.Count + _prepared.Count; } }

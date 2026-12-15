@@ -255,6 +255,11 @@ public sealed class SceneNode
         foreach (var shape in _shapes) renderer.RemoveMesh(shape.Mesh);
         _shapes.Clear();
     }
+
+    /// <summary>Removes and frees this node's meshes from the renderer and empties the
+    /// node's shape list, so a host can swap the node's geometry in place (a grass rebuild
+    /// after a landscape edit). The node itself stays in the graph.</summary>
+    public void ClearShapes(GlRenderer renderer) => RemoveShapes(renderer);
 }
 
 /// <summary>One mesh a node draws, with its subshape label (the model's shape name) when known.

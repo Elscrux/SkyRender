@@ -25,6 +25,7 @@ internal sealed class GlScene : IDisposable
 
     private readonly GlRenderer _renderer;
     private readonly GameAssetResolver _resolver;
+    private readonly AssetCache _assets;
     private readonly IRenderLogger _log;
     private readonly SceneGraph? _graph;
     private readonly ulong _idBase;
@@ -38,6 +39,7 @@ internal sealed class GlScene : IDisposable
     private readonly List<GlMesh> _water = new();
     private readonly List<GlMesh> _modelMeshes = new();
     private GlGrass? _grass;
+    private SceneNode? _grassNode;
     private GlDistantLod? _lod;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
@@ -54,6 +56,7 @@ internal sealed class GlScene : IDisposable
     {
         _renderer = renderer;
         _resolver = resolver;
+        _assets = assets;
         _log = log;
         _graph = graph;
         _idBase = idBase;
@@ -230,27 +233,14 @@ internal sealed class GlScene : IDisposable
 
         if (Scene.Grass is { } placement)
         {
-            var grass = GlWorldFactory.CreateGrass(placement, type =>
-            {
-                if (!Scene.GrassModels.TryGetValue(type.ModelPath, out var shapes)) return null;
-                var meshes = new List<GlMesh>();
-                foreach (var b in shapes)
-                {
-                    if (b.Positions.Length == 0 || b.Indices.Length == 0 || b.HasEffectShader) continue;
-                    var gm = GlMeshFactory.Create(b);
-                    gm.HasVertexColors = b.VertexColors is { Length: > 0 };
-                    gm.IsDoubleSided = b.IsDoubleSided;
-                    gm.DiffuseTexture = b.TexturePaths.TryGetValue(0, out var d) && d.Length > 0 ? Textures.LoadTexture(d) : Textures.WhiteTexture;
-                    // The NIF's own alpha-test threshold; 128 (the usual cutout reference) when it has none.
-                    gm.AlphaThreshold = b.HasAlphaTest ? b.AlphaThreshold : 128f / 255f;
-                    meshes.Add(gm);
-                }
-                return meshes;
-            });
+            var grass = GlWorldFactory.CreateGrass(placement, CreateGrassShapes);
             grass.AddTo(_renderer);
             _grass = grass;
             if (AddNode(NodeKind.Grass, "grass", 0xA0000u) is { } grassNode)
+            {
+                _grassNode = grassNode;
                 foreach (var m in grass.Meshes) grassNode.AddShape(m, null);
+            }
             MeshCount += grass.Meshes.Count;
             GrassInstances = grass.InstancesDrawn;
             yield return "grass";
@@ -270,6 +260,69 @@ internal sealed class GlScene : IDisposable
     }
 
     public int GrassInstances { get; private set; }
+
+    /// <summary>Builds one grass type's instanced meshes from the scene's parsed grass models.
+    /// A model the scene never read (a texture painted after the scene loaded can bring grass
+    /// types the prepare pass never saw) is resolved and parsed here, once, into the scene's
+    /// model cache. Returns null when the model can't be provided (the type draws nothing).</summary>
+    private IReadOnlyList<GlMesh>? CreateGrassShapes(GrassType type)
+    {
+        if (!Scene.GrassModels.TryGetValue(type.ModelPath, out var shapes))
+        {
+            if (_assets.ResolveAssetPath(type.ModelPath) is not { } disk) return null;
+            try { Scene.GrassModels[type.ModelPath] = shapes = _assets.MeshBuilder.BuildFromFile(disk, ct: CancellationToken.None); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { _log.LogError("Could not read grass model " + type.ModelPath, ex); return null; }
+        }
+        var meshes = new List<GlMesh>();
+        foreach (var b in shapes)
+        {
+            if (b.Positions.Length == 0 || b.Indices.Length == 0 || b.HasEffectShader) continue;
+            var gm = GlMeshFactory.Create(b);
+            gm.HasVertexColors = b.VertexColors is { Length: > 0 };
+            gm.IsDoubleSided = b.IsDoubleSided;
+            gm.DiffuseTexture = b.TexturePaths.TryGetValue(0, out var d) && d.Length > 0 ? Textures.LoadTexture(d) : Textures.WhiteTexture;
+            // The NIF's own alpha-test threshold; 128 (the usual cutout reference) when it has none.
+            gm.AlphaThreshold = b.HasAlphaTest ? b.AlphaThreshold : 128f / 255f;
+            meshes.Add(gm);
+        }
+        return meshes;
+    }
+
+    /// <summary>Re-places and rebuilds the scene's grass after a landscape edit: heights,
+    /// slopes and texture shares come from the cells' live data. Call on the GL thread,
+    /// after the edited cell's terrain meshes were re-uploaded.</summary>
+    public void RefreshGrass()
+    {
+        if (_disposed || !Installed || Scene.Grass is null || Scene.Data.Terrain.Count == 0) return;
+        var placement = GrassPlacer.Place(Scene.Data.Terrain, new GrassSettings(),
+            c => Scene.Data.WaterHeights.TryGetValue((c.GridX, c.GridY), out var h) ? h : null);
+        _grass?.RemoveFrom(_renderer);
+        MeshCount -= _grass?.Meshes.Count ?? 0;
+        _grass?.Dispose();
+        var grass = GlWorldFactory.CreateGrass(placement, CreateGrassShapes);
+        grass.AddTo(_renderer);
+        _grass = grass;
+        GrassInstances = grass.InstancesDrawn;
+        MeshCount += grass.Meshes.Count;
+        if (_grassNode is { } node)
+        {
+            node.ClearShapes(_renderer);
+            foreach (var m in grass.Meshes) node.AddShape(m, null);
+        }
+    }
+
+    /// <summary>Applies a landscape edit to this scene: re-uploads the cell's terrain quadrant
+    /// meshes (heights and paint weights) and re-places the grass, which grows by height,
+    /// slope and paint. Call on the GL thread. A cell this scene does not carry is a no-op.</summary>
+    public void RefreshLandscape(TerrainCell cell)
+    {
+        if (_disposed) return;
+        foreach (var gpu in _terrain)
+            if (gpu.Cell == cell)
+                GlWorldFactory.RefreshTerrain(gpu, GlWorldFactory.LoaderFor(Textures), Textures.WhiteTexture);
+        RefreshGrass();
+    }
 
     private void AddModel(PlacedModel placed, PreparedModel model, int modelIndex)
     {
