@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Mutagen.Bethesda.Plugins;
+using SkyRender;
+using SkyRender.Viewport.Animation;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 using SkyRender.World;
@@ -266,7 +268,7 @@ internal sealed class GlScene : IDisposable
         // handle), the effect-shader shapes (mist, fog, glow — often cell-spanning) must
         // not disturb selection; clicks select the reference through its marker instead.
         var hasEditorMarker = model.Shapes.Any(b => EditorMarkerPickRule.IsEditorMarkerShape(b.ShapeName));
-        var shapes = new List<(GlMesh Mesh, string ShapeName, bool Pickable)>();
+        var shapes = new List<(GlMesh Mesh, string ShapeName, bool Pickable, NifMeshBuilder.BuiltMesh Built)>();
         foreach (var b in model.Shapes)
         {
             if (b.Positions.Length == 0 || b.Indices.Length == 0) { ShapesSkipped++; continue; }
@@ -313,7 +315,7 @@ internal sealed class GlScene : IDisposable
             _modelMeshes.Add(mesh);
             shapes.Add((mesh, b.ShapeName,
                 EditorMarkerPickRule.IsPickable(b.ShapeName, b.HasEffectShader,
-                    hasEditorMarker)));
+                    hasEditorMarker), b));
             MeshCount++;
         }
 
@@ -321,12 +323,18 @@ internal sealed class GlScene : IDisposable
                 placed.BaseLabel, (uint)modelIndex) is { } node)
         {
             _referenceInstalled?.Invoke(node, placed.Key);
-            foreach (var (mesh, shapeName, pickable) in shapes)
-                node.AddShape(mesh, shapeName).Pickable = pickable;
+            var animated = new List<(SceneShape Shape, IReadOnlyList<(string Name, NifNodePose Pose)> Chain)>();
+            foreach (var (mesh, shapeName, pickable, built) in shapes)
+            {
+                var shape = node.AddShape(mesh, shapeName);
+                shape.Pickable = pickable;
+                if (built.NodeChain is { } chain) animated.Add((shape, chain));
+            }
             // The node's placement: what the gizmo edits and the host reads back. The model's
             // root transform is undone by the placement itself (a placed reference does not
             // take it), so the node stores it for later edits.
             node.SetPlacement(new NodePlacement(placed.Position, placed.Rotation, placed.Scale), model.Root);
+            AttachAnimation(node, model.Clips, animated);
             // A reference that draws nothing but effect shaders (mist, fog, glow) has no
             // pickable shape left: draw a translucent bounds box around the model as its
             // pick handle, the same editor-visual treatment as the marker gizmos. Visible
@@ -343,6 +351,26 @@ internal sealed class GlScene : IDisposable
                     MeshCount++;
                 }
             }
+        }
+    }
+
+    /// <summary>Attaches the model's first playable animation to the node: the first clip
+    /// that animates a node of any captured chain. Each shape whose chain the clip animates
+    /// becomes a target and moves with its own chain's delta; shapes the clip does not
+    /// reach stay put (a NIF animation drives one node's local transform per controlled
+    /// block, so only the geometry under the animated nodes moves). The session advances
+    /// the player each frame. One player per node — a second clip would fight this one
+    /// over the shape deltas.</summary>
+    private static void AttachAnimation(SceneNode node, List<NifAnimationClip> clips,
+        List<(SceneShape Shape, IReadOnlyList<(string Name, NifNodePose Pose)> Chain)> animated)
+    {
+        foreach (var clip in clips)
+        {
+            var targets = animated.Where(a => clip.Tracks.Any(t => a.Chain.Any(n =>
+                string.Equals(n.Name, t.NodeName, StringComparison.OrdinalIgnoreCase)))).ToList();
+            if (targets.Count == 0) continue;
+            node.Player = new NodeAnimation(clip, targets);
+            return;
         }
     }
 

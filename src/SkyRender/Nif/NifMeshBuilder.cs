@@ -77,6 +77,14 @@ public class NifMeshBuilder
         public required string ShapeName { get; init; }
 
         /// <summary>
+        /// The shape's ancestor chain, root first, each node's static pose from the file —
+        /// what a NIF animation's delta composes against (see
+        /// <see cref="NifAnimation.ChainDelta"/>). Null when the shape hangs directly under
+        /// the root with an identity root (nothing to animate against).
+        /// </summary>
+        public IReadOnlyList<(string Name, NifNodePose Pose)>? NodeChain { get; init; }
+
+        /// <summary>
         /// Texture paths extracted from the shape's BSShaderTextureSet, indexed by slot.
         /// Slot 0 = diffuse, 1 = normal, 2 = glow/skin tint, 7 = specular, etc.
         /// </summary>
@@ -2351,6 +2359,7 @@ public class NifMeshBuilder
             Tangents = tangents,
             Bitangents = bitangents,
             ShapeName = shapeName,
+            NodeChain = CaptureNodeChain(nif, shape),
             TexturePaths = texturePaths,
             IsModelSpaceNormals = isModelSpaceNormals,
             IsHairTintShader = isHairTintShader,
@@ -2411,6 +2420,31 @@ public class NifMeshBuilder
                 ? ReadBillboardFrame(nif, shape) : null,
             SkinTintAlpha = skinTintAlpha,
         };
+    }
+
+    /// <summary>The shape's ancestor chain, root first, each node's static pose from the
+    /// file (see <see cref="BuiltMesh.NodeChain"/>). Null when the shape hangs directly
+    /// under an identity root — nothing for an animation delta to compose against.</summary>
+    private static IReadOnlyList<(string Name, NifNodePose Pose)>? CaptureNodeChain(NifFile nif, INiShape shape)
+    {
+        var chain = new List<(string, NifNodePose)>();
+        var parent = NifAccess.ParentNode(nif, shape);
+        while (parent is not null)
+        {
+            var name = NifAccess.Name(parent);
+            if (string.IsNullOrEmpty(name)) return null;   // an unnamed node cannot be animated by name
+            chain.Add((name, new NifNodePose(
+                new System.Numerics.Vector3(parent.Translation.X, parent.Translation.Y, parent.Translation.Z),
+                NifAnimation.QuaternionOf(parent.Rotation),
+                parent.Scale)));
+            parent = NifAccess.ParentNode(nif, parent);
+        }
+        if (chain.Count == 0) return null;
+        chain.Reverse();   // root first
+        // An all-identity chain (the common static prop: one root, no offsets) has nothing
+        // to animate against — the delta would always be identity.
+        if (chain.Count == 1 && chain[0].Item2 == NifNodePose.Identity) return null;
+        return chain;
     }
 
     /// <summary>

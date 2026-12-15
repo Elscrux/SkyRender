@@ -5,13 +5,16 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SkyRender;
 using SkyRender.World;
 
 namespace SkyRender.CellDemo;
 
-/// <summary>One model, parsed: its shapes as NifMeshBuilder built them and its root-node transform
-/// (which a placed reference does not take; see ReferencePlacement).</summary>
-internal sealed record PreparedModel(List<NifMeshBuilder.BuiltMesh> Shapes, OpenTK.Mathematics.Matrix4? Root);
+/// <summary>One model, parsed: its shapes as NifMeshBuilder built them, its root-node transform
+/// (which a placed reference does not take; see ReferencePlacement) and its animation clips
+/// (extracted only when the builder captured a node chain — a static model pays no second parse).</summary>
+internal sealed record PreparedModel(List<NifMeshBuilder.BuiltMesh> Shapes, OpenTK.Mathematics.Matrix4? Root,
+    List<NifAnimationClip> Clips);
 
 /// <summary>A cell selection read and parsed, ready for the GL thread.</summary>
 internal sealed class PreparedScene
@@ -97,7 +100,12 @@ internal sealed class SceneLoader
                 try
                 {
                     var shapes = _assets.MeshBuilder.BuildFromFile(item.Disk, ct: ct);
-                    parsed[item.Path] = new PreparedModel(shapes, ReferencePlacement.ReadRootTransform(item.Disk, _assets.Resolver));
+                    // Only a model whose builder captured a node chain can carry a playable
+                    // animation; the clip extraction is a second NIF parse, so gate it.
+                    var clips = shapes.Any(s => s.NodeChain is not null)
+                        ? NifAnimation.ExtractFromFile(item.Disk, _assets.Resolver) ?? []
+                        : [];
+                    parsed[item.Path] = new PreparedModel(shapes, ReferencePlacement.ReadRootTransform(item.Disk, _assets.Resolver), clips);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { _log.LogError("Could not read " + item.Path, ex); }

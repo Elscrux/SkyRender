@@ -718,6 +718,12 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
         if (Selection is { } selection) UpdateSelection(selection, viewportWidth, viewportHeight);
 
+        // Attached animation players advance once per frame (a NIF clip playing on a node
+        // applies its poses back through the node's animation delta).
+        if (Scene is { } animatedScene)
+            foreach (var node in animatedScene.Nodes)
+                node.Player?.Advance(dt);
+
         // M: show or hide the editor markers. The session owns the view options, so the
         // toggle is handled here; a host that wants the trigger for itself can unbind it.
         if (ConsumeTrigger(ViewportAction.ToggleEditorMarkers))

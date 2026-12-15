@@ -82,7 +82,9 @@ public sealed class SceneNode
     /// top; a host sets this false for individual nodes it never wants picked.</summary>
     public bool Selectable { get; set; } = true;
 
-    /// <summary>Writes through to every owned mesh's <see cref="GlMesh.ModelTransform"/>.</summary>
+    /// <summary>Writes through to every owned mesh's <see cref="GlMesh.ModelTransform"/>,
+    /// composed with each shape's own animation delta (a NIF animation moves only the
+    /// shapes under its animated nodes; see <see cref="SceneShape.SetAnimationDelta"/>).</summary>
     public Matrix4 Transform
     {
         get => _transform;
@@ -90,7 +92,7 @@ public sealed class SceneNode
         {
             if (_transform == value) return;
             _transform = value;
-            foreach (var shape in _shapes) shape.Mesh.ModelTransform = value;
+            foreach (var shape in _shapes) shape.ReapplyTransform(value);
             Changed?.Invoke(this, new NodeChangedEventArgs(this, NodeChangeKind.TransformChanged));
         }
     }
@@ -101,6 +103,21 @@ public sealed class SceneNode
     public NodePlacement? Placement { get; private set; }
 
     private Matrix4? _modelRoot;
+
+    /// <summary>The animation player attached to this node, or null. The session advances
+    /// it once per frame; the player applies its poses back through the shapes it targets
+    /// (a NIF animation moves only the shapes under its animated nodes). The installer
+    /// attaches one when the node's model carries NIF animation clips.</summary>
+    public SkyRender.Viewport.Animation.IAnimationPlayer? Player { get; set; }
+
+    private void ReapplyTransform()
+    {
+        Transform = SkyRender.World.ReferencePlacement.ModelTransform(
+            Placement?.Position ?? System.Numerics.Vector3.Zero,
+            Placement?.RotationRadians ?? System.Numerics.Vector3.Zero,
+            Placement?.Scale ?? 1f,
+            _modelRoot);
+    }
 
     /// <summary>Sets the node's placement (Skyrim world position, rotation in radians, uniform
     /// scale) and writes the mesh-space transform through to every owned mesh — the two-way
@@ -113,8 +130,7 @@ public sealed class SceneNode
     {
         if (modelRoot is { } root) _modelRoot = root;
         Placement = placement;
-        Transform = SkyRender.World.ReferencePlacement.ModelTransform(
-            placement.Position, placement.RotationRadians, placement.Scale, _modelRoot);
+        ReapplyTransform();
     }
 
     /// <summary>The node's trigger-box half extents in Z-up world axes (the XPRM primitive's
@@ -167,7 +183,7 @@ public sealed class SceneNode
         // transform must not clobber it.
         mesh.ModelTransform ??= _transform;
         mesh.IsHiddenByHost = !_visible;
-        var shape = new SceneShape(mesh, label);
+        var shape = new SceneShape(mesh, label) { Node = this };
         _shapes.Add(shape);
         return shape;
     }
@@ -184,6 +200,8 @@ public sealed class SceneNode
 /// mist next to the model's EditorMarker pick handle, say) while the shape keeps rendering.</summary>
 public sealed class SceneShape
 {
+    private Matrix4? _animationDelta;
+
     internal SceneShape(GlMesh mesh, string? label)
     {
         Mesh = mesh;
@@ -193,11 +211,30 @@ public sealed class SceneShape
     public GlMesh Mesh { get; }
     public string? Label { get; }
 
+    /// <summary>The node drawing this shape (set by <see cref="SceneNode.AddShape"/>).</summary>
+    internal SceneNode? Node { get; set; }
+
     /// <summary>Whether picking and hover may hit this shape. False for shapes that render
     /// but must not disturb selection — the installer sets this on a model's effect-shader
     /// shapes when the model carries an EditorMarker pick handle. The selection highlight
     /// applies only to pickable shapes, so selecting via the marker doesn't outline the mist.</summary>
     public bool Pickable { get; set; } = true;
+
+    /// <summary>Sets this shape's animation delta — the matrix an animation player composes
+    /// in front of the node's transform (the movement of the NIF nodes this shape hangs
+    /// under, in the model's root space; see <see cref="SkyRender.NifAnimation.ChainDelta"/>).
+    /// A NIF animation drives one node's local transform per controlled block, so only the
+    /// shapes under the animated nodes move — the rest of the model stays put. Null clears
+    /// it. Fires nothing: an animation frame is a renderer-level visual, not a record edit.</summary>
+    public void SetAnimationDelta(Matrix4? delta)
+    {
+        if (_animationDelta == delta) return;
+        _animationDelta = delta;
+        ReapplyTransform(Node?.Transform ?? Matrix4.Identity);
+    }
+
+    internal void ReapplyTransform(Matrix4 nodeTransform) =>
+        Mesh.ModelTransform = _animationDelta is { } delta ? delta * nodeTransform : nodeTransform;
 }
 
 /// <summary>Tracks the placed things in the scene and maps them to the meshes they draw. The
