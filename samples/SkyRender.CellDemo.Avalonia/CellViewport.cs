@@ -146,6 +146,8 @@ internal sealed class CellViewport : SkyRenderGlControl
                 if (entry.Cell == cell && _scene is { } scene)
                     GlWorldFactory.RefreshTerrain(entry.Gpu, GlWorldFactory.LoaderFor(scene.Textures),
                         scene.Textures.WhiteTexture);
+            // And the record write-back: the cell's LAND override in the patch plugin.
+            _session.Loader.LandWriter.Sync(cell);
         };
 
         // Dear ImGui: the landscape tool's in-viewport window. Initialized with the scene's

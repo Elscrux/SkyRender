@@ -61,6 +61,11 @@ internal sealed class CellWalk
     /// <summary>A weather (EditorID) to use for every exterior instead of the region's or climate's.</summary>
     public string? WeatherOverride { get; set; }
 
+    /// <summary>The landscape write-back, when the host wired one up: the walk tells it
+    /// which cell record each terrain grid came from, so a later edit can find the LAND
+    /// record to override.</summary>
+    public LandWriter? LandWriter { get; set; }
+
     public CellWalk(GameData game, IRenderLogger log)
     {
         _game = game;
@@ -410,11 +415,22 @@ internal sealed class CellWalk
                     .Select(a => new TerrainLayer(Texture(a.Tex), a.Opacity)).ToList(),
             };
         }
+        LandWriter?.TrackCell(cell.Key, world?.FormKey ?? FormKey.Null, g.X, g.Y);
         scene.Terrain.Add(terrain);
     }
 
     private readonly Dictionary<FormKey, TerrainTexture> _landTextures = new();
     private readonly Dictionary<FormKey, GrassType?> _grasses = new();
+
+    /// <summary>The LTEX FormKey a resolved landscape texture came from, or null when the
+    /// texture is the engine's default ground (no record behind it). The landscape
+    /// write-back needs the key to address the record's layer textures.</summary>
+    public FormKey? TextureKey(TerrainTexture texture)
+    {
+        foreach (var (key, tex) in _landTextures)
+            if (ReferenceEquals(tex, texture)) return key;
+        return null;
+    }
 
     /// <summary>A landscape texture (LTEX) as its diffuse, normal map and grasses; a missing or zero
     /// reference is the engine's default ground.</summary>

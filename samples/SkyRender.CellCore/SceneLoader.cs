@@ -57,7 +57,15 @@ internal sealed class SceneLoader
             GameHour = StartupOptions.Current.Hour,
             BuildSky = StartupOptions.Current.Sky,
         };
+        // The landscape write-back: the walk tracks which cell record each terrain grid
+        // came from; the demo's viewport feeds edits in and the window exports on close.
+        LandWriter = new LandWriter(game, _walk.TextureKey, log);
+        _walk.LandWriter = LandWriter;
     }
+
+    /// <summary>Writes landscape edits back into LAND records (a patch plugin, exported on
+    /// close — the loaded plugins are never modified).</summary>
+    public LandWriter LandWriter { get; }
 
     /// <summary>Distant LOD reaches about 100 cells, the render distance the game is commonly set to
     /// draw everything at; it is also the camera's far plane while LOD is on.</summary>

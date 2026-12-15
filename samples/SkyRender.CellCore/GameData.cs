@@ -232,6 +232,29 @@ internal sealed class GameData : IDisposable
     public IReadOnlyList<(int Mod, ICellGetter Cell)> CellCopies(FormKey cell)
         => _cellCopies.TryGetValue(cell, out var l) ? l : Array.Empty<(int, ICellGetter)>();
 
+    /// <summary>The cell's winning landscape: the last copy that carries a LAND record with
+    /// a height map (a normals-only LAND does not count as terrain), with the CELL copy that
+    /// owns it. Null when the cell has no terrain. The landscape write-back overrides this
+    /// CELL copy and replaces its LAND.</summary>
+    public (ICellGetter Cell, ILandscapeGetter Land)? WinningLandscape(FormKey cell)
+    {
+        ICellGetter? owner = null;
+        ILandscapeGetter? land = null;
+        foreach (var (_, copy) in CellCopies(cell))
+        {
+            if (copy.Landscape is not { } l) continue;
+            if (l.VertexHeightMap is null && !(l.Flags ?? 0).HasFlag(Landscape.Flag.VertexNormalsHeightMap))
+            {
+                land = null;
+                owner = copy;
+                continue;
+            }
+            land = l;
+            owner = copy;
+        }
+        return land is null || owner is null ? null : (owner, land);
+    }
+
     /// <summary>The cell index's entry for a FormKey, or null.</summary>
     public CellEntry? Cell(FormKey cell) => _cellEntries.TryGetValue(cell, out var e) ? e : null;
 

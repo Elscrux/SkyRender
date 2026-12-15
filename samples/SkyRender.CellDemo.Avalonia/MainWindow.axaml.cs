@@ -46,6 +46,7 @@ public partial class MainWindow : Window
         Opened += async (_, _) => await OpenGameAsync(_options.DataFolder);
         Closed += (_, _) =>
         {
+            _loader?.LandWriter.Export(System.IO.Path.Combine(AppContext.BaseDirectory, "SkyRender_LandSync.esp"));
             _game?.Dispose();
             foreach (var game in _retiredGames) game.Dispose();
         };
