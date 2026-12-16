@@ -887,13 +887,15 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// <summary>Schedules the water mesh's flow texture to re-upload from the surface's
     /// flowmap once the brush has been quiet for <see cref="FlowRefreshDelay"/> — a stroke
     /// touches the texture every frame, so the upload waits out the stroke (and any quick
-    /// follow-up) instead of running per frame.</summary>
+    /// follow-up) instead of running per frame. A surface already waiting keeps its
+    /// deadline: the flush uploads whatever the flowmap holds then, so a continuous stroke
+    /// still refreshes the water every <see cref="FlowRefreshDelay"/> instead of starving
+    /// until it ends.</summary>
     internal void ScheduleFlowmapRefresh(SkyRender.World.WaterSurface surface, GlMesh mesh)
     {
         long due = Stopwatch.GetTimestamp() + (long)(FlowRefreshDelay.TotalSeconds * Stopwatch.Frequency);
-        var pending = _pendingFlowRefreshes.FirstOrDefault(p => ReferenceEquals(p.Surface, surface));
-        if (pending is null) _pendingFlowRefreshes.Add(new PendingFlowRefresh { Surface = surface, Mesh = mesh, DueTicks = due });
-        else pending.DueTicks = due;
+        if (_pendingFlowRefreshes.Any(p => ReferenceEquals(p.Surface, surface))) return;
+        _pendingFlowRefreshes.Add(new PendingFlowRefresh { Surface = surface, Mesh = mesh, DueTicks = due });
     }
 
     /// <summary>Uploads the flowmaps whose debounce has expired. Called once per frame from

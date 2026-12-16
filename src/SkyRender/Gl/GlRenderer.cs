@@ -4705,6 +4705,7 @@ public class GlRenderer : IDisposable
                 }
             }
             shader.SetFloat("u_waterFresnel", mesh.WaterFresnel);
+            shader.SetFloat("u_waterReflectivity", mesh.WaterReflectivity);
             shader.SetFloat("u_waterNoiseFalloff", mesh.WaterNoiseFalloff);
             // Water flow: the flowmap rides the first terrain layer-normal unit and the water
             // type's second/third noise layers the next two (no water mesh is terrain,

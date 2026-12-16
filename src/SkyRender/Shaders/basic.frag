@@ -35,6 +35,7 @@ uniform vec3 u_waterFog;   // (above-water fog near, far, amount)
 uniform vec3 u_waterSun;   // (sun specular power, sun specular magnitude, depth specular-lighting factor)
 // Shared with basic.vert: the water type's Fresnel F0 and noise falloff, for LOD water's per-pixel terms.
 uniform float u_waterFresnel;
+uniform float u_waterReflectivity;
 uniform float u_waterNoiseFalloff;
 // Water flow (GlMesh.WaterFlowTexture, on the first terrain layer-normal unit): the cell's 64x64
 // flowmap - green/red the flow direction's two components, alpha the speed - sampled at the
@@ -335,8 +336,10 @@ vec3 waterWaveNormal() {
         // the offset - negate to make the water move the way the flowmap says.
         drift0 = -flow * phase0 * 0.25;   // a quarter repeat of drift per cycle, at most
         drift1 = -flow * phase1 * 0.25;
-        // The flowmap's scale channel: the wave amplitude at this pixel, 0.5..1.5.
-        amp = 0.5 + f.b;
+        // The flowmap's scale channel: the wave amplitude at this pixel. 0 flattens the
+        // water, 1 is full waves (twice the old floor-less range, so painting a small
+        // scale visibly calms the surface).
+        amp = f.b * 2.0;
     }
     vec3 n1 = mix(texture(texture_normal, TexCoords + drift0).rgb,
                   texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
@@ -598,7 +601,7 @@ uniform vec3 u_cameraPos;
 // blending write alpha 1, so the framebuffer's alpha is coverage and not the texture's alpha.
 uniform bool u_opaqueAlpha;
 // Unlit (GlRenderer.EnableLighting off, the editor's "toggle lighting"): the finished albedo
-// with no light shading — geometry reads clearly while editing.
+// with no light shading - geometry reads clearly while editing.
 uniform bool u_unlit;
 
 // Photoshop-style overlay blend (matches NifSkope / Bethesda engine)
@@ -1653,7 +1656,14 @@ void main()
             float range = max(far - u_waterFog.x, 1.0e-3);
             rm = 1.0 - pow(clamp((far - min(waterDepth, far)) / range, 0.0, 1.0), max(u_waterFog.z, 0.0));
         }
-        float sf = mix(1.0, v_waterTerms.x * rm, v_waterTerms.y);
+        // Fresnel per pixel with the WAVE normal (Community Shaders computes NdotV per pixel, not
+        // per vertex): the waves tilt parts of the surface toward the viewer, raising the Fresnel
+        // there, so the reflection varies pixel to pixel - the streaks that make the water read as
+        // water from the side, where the flat-normal vertex value gives one flat fraction.
+        float cosI = clamp(dot(-normalize(v_viewSpacePos), normal_viewSpace), 0.0, 1.0);
+        float f0 = clamp(u_waterFresnel, 0.0, 1.0);
+        float fres = f0 + (1.0 - f0) * pow(1.0 - cosI, 5.0);
+        float sf = mix(1.0, fres * u_waterReflectivity * rm, v_waterTerms.y);
         // Sun specular (Water.hlsl GetSunColor; the vanilla SIMPLE technique's form):
         // saturate(dot(reflect(view, normal), sunDir)) ^ power x sun colour x magnitude, faded over
         // shallow water by the depth specular-lighting factor (depthControl.w). The key light is the sun.
