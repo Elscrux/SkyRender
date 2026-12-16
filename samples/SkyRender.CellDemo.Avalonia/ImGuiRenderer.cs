@@ -215,11 +215,45 @@ public sealed class ImGuiRenderer : IDisposable
     {
         var mapped = Map(key);
         if (mapped is { } k) ImGui.GetIO().AddKeyEvent(k, down);
+        // ImGui's InputText draws from character events, not key events: without these the
+        // tool window's search box accepts Backspace and Enter but never types a letter.
+        // Avalonia marks the key handled while ImGui captures the keyboard, which suppresses
+        // its TextInput event, so the character is derived from the key here. Only key-down
+        // inserts (key-up would double every character under OS key repeat).
+        if (!down || !ImGui.GetIO().WantCaptureKeyboard) return;
+        if (Character(key) is { } ch) ImGui.GetIO().AddInputCharacter(ch);
     }
 
     /// <summary>A typed character, for ImGui's InputText fields (the tool window's search
-    /// box). Key events alone never insert text.</summary>
+    /// box).</summary>
     public void ForwardCharacter(char ch) => ImGui.GetIO().AddInputCharacter(ch);
+
+    private static char? Character(Key key)
+    {
+        if (key is >= Key.A and <= Key.Z)
+        {
+            var lower = (char)('a' + (key - Key.A));
+            return ImGui.GetIO().KeyShift ? char.ToUpperInvariant(lower) : lower;
+        }
+        if (key is >= Key.D0 and <= Key.D9)
+            return (char)('0' + (key - Key.D0));
+        return key switch
+        {
+            Key.Space => ' ',
+            Key.OemComma => ',',
+            Key.OemMinus => '-',
+            Key.OemPeriod => '.',
+            Key.OemSemicolon => ';',
+            Key.OemPlus => '+',
+            Key.OemOpenBrackets => '[',
+            Key.OemCloseBrackets => ']',
+            Key.OemBackslash => '\\',
+            Key.OemTilde => '`',
+            Key.OemQuotes => '\'',
+            Key.OemQuestion => '/',
+            _ => null,
+        };
+    }
 
     private static ImGuiKey? Map(Key key) => key switch
     {
