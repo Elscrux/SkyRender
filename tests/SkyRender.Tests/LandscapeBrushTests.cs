@@ -138,6 +138,32 @@ public class LandscapeBrushTests
     }
 
     [Fact]
+    public void Apply_Paint_OnQuadrantBoundary_PaintsEveryQuadrantCopy()
+    {
+        // A quadrant's opacity grid is 17x17 and its last row/column is the same world
+        // vertex as the next quadrant's first: the boundary vertex must land in every
+        // copy, or the neighbouring quadrant's mesh shows an unpainted strip.
+        var cell = Cell(0, 0);
+        for (int q = 0; q < 4; q++) cell.Quadrants[q] = new TerrainQuadrant { Base = new TerrainTexture("base.dds") };
+        var registry = Registry(cell);
+        var texture = new TerrainTexture("grass.dds");
+
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Paint,
+            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.5f, paintTexture: texture);
+
+        // The brush centre is grid vertex (16, 16) — the corner where all four quadrants
+        // meet. Each quadrant's copy of that vertex is painted: quadrant 0's local
+        // (16, 16), quadrant 1's (0, 16), quadrant 2's (16, 0) and quadrant 3's (0, 0).
+        for (int q = 0; q < 4; q++)
+        {
+            var layer = cell.Quadrants[q]!.Layers.FirstOrDefault(l => l.Texture.DiffusePath == "grass.dds");
+            layer.Should().NotBeNull($"quadrant {q} shares the centre vertex");
+            int lx = q % 2 == 0 ? 16 : 0, ly = q >= 2 ? 0 : 16;
+            layer!.Opacity[ly * TerrainCell.QuadrantSide + lx].Should().BeGreaterThan(0f, $"quadrant {q}'s copy");
+        }
+    }
+
+    [Fact]
     public void Apply_Paint_WithNoTargetTexture_IsANoOp()
     {
         // The base is not paintable: it shows wherever no layer covers. A null target must

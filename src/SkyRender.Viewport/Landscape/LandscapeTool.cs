@@ -268,32 +268,44 @@ public static class LandscapeBrush
 
     /// <summary>Paints one world vertex into every cell and quadrant that shares it: the
     /// vertex's own cell's quadrant, plus the border neighbours' matching quadrants (a
-    /// cell edge vertex is painted in both cells' LAND data, or the seam shows).</summary>
+    /// cell edge vertex is painted in both cells' LAND data, or the seam shows). A
+    /// quadrant's opacity grid is 17×17 and its last row/column is the same world vertex
+    /// as the next quadrant's first, so a vertex on a quadrant boundary is painted into
+    /// both quadrants' arrays too.</summary>
     private static void PaintVertex(LandscapeRegistry registry, float wx, float wy, LandscapeToolKind kind,
         TerrainTexture? texture, float delta, HashSet<TerrainCell> touched, HashSet<TerrainCell>? structureChanged)
     {
         int gx = (int)MathF.Floor(wx / TerrainCell.CellSize), gy = (int)MathF.Floor(wy / TerrainCell.CellSize);
-        int lx = (int)MathF.Round((wx - gx * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
-        int ly = (int)MathF.Round((wy - gy * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
+        int vx = (int)MathF.Round((wx - gx * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
+        int vy = (int)MathF.Round((wy - gy * TerrainCell.CellSize) / TerrainCell.VertexSpacing);
         int last = TerrainCell.Side - 1;
 
-        void Paint(TerrainCell? cell, int vx, int vy)
+        // The quadrants holding grid coordinate v: 0..15 is the first quadrant's local v,
+        // 17..31 the second's local v-16, and 16 — the shared boundary vertex — both.
+        static IEnumerable<int> Quads(int v)
         {
-            if (cell is null) return;
-            int q = (vy >= 16 ? 2 : 0) + (vx >= 16 ? 1 : 0);
-            PaintQuadrantVertex(cell, q, vx - (q & 1) * 16, vy - (q >= 2 ? 16 : 0), kind, texture, delta,
-                touched, structureChanged);
+            if (v <= 16) yield return 0;
+            if (v >= 16) yield return 1;
         }
 
-        Paint(registry.At(gx, gy)?.Cell, lx, ly);
-        if (lx == last) Paint(registry.At(gx + 1, gy)?.Cell, 0, ly);
-        if (lx == 0) Paint(registry.At(gx - 1, gy)?.Cell, last, ly);
-        if (ly == last) Paint(registry.At(gx, gy + 1)?.Cell, lx, 0);
-        if (ly == 0) Paint(registry.At(gx, gy - 1)?.Cell, lx, last);
-        if (lx == last && ly == last) Paint(registry.At(gx + 1, gy + 1)?.Cell, 0, 0);
-        if (lx == 0 && ly == last) Paint(registry.At(gx - 1, gy + 1)?.Cell, last, 0);
-        if (lx == last && ly == 0) Paint(registry.At(gx + 1, gy - 1)?.Cell, 0, last);
-        if (lx == 0 && ly == 0) Paint(registry.At(gx - 1, gy - 1)?.Cell, last, last);
+        void Paint(TerrainCell? cell, int x, int y)
+        {
+            if (cell is null) return;
+            foreach (int qx in Quads(x))
+                foreach (int qy in Quads(y))
+                    PaintQuadrantVertex(cell, qy * 2 + qx, x - qx * 16, y - qy * 16, kind, texture, delta,
+                        touched, structureChanged);
+        }
+
+        Paint(registry.At(gx, gy)?.Cell, vx, vy);
+        if (vx == 0) Paint(registry.At(gx - 1, gy)?.Cell, last, vy);
+        if (vx == last) Paint(registry.At(gx + 1, gy)?.Cell, 0, vy);
+        if (vy == 0) Paint(registry.At(gx, gy - 1)?.Cell, vx, last);
+        if (vy == last) Paint(registry.At(gx, gy + 1)?.Cell, vx, 0);
+        if (vx == 0 && vy == 0) Paint(registry.At(gx - 1, gy - 1)?.Cell, last, last);
+        if (vx == 0 && vy == last) Paint(registry.At(gx - 1, gy + 1)?.Cell, last, 0);
+        if (vx == last && vy == 0) Paint(registry.At(gx + 1, gy - 1)?.Cell, 0, last);
+        if (vx == last && vy == last) Paint(registry.At(gx + 1, gy + 1)?.Cell, 0, 0);
     }
 
     /// <summary>Applies the paint tool to one quadrant-local vertex. Paint raises the
