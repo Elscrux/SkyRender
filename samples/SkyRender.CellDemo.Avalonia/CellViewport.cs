@@ -324,6 +324,17 @@ internal sealed class CellViewport : SkyRenderGlControl
         base.OnKeyUp(e);
     }
 
+    protected override void OnTextInput(TextInputEventArgs e)
+    {
+        // ImGui's InputText draws from character events, not key events: without these the
+        // tool window's search box accepts Backspace and Enter but never types a letter.
+        if (e.Text is { } text)
+            foreach (var ch in text)
+                _imgui.ForwardCharacter(ch);
+        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
+        base.OnTextInput(e);
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         var point = e.GetCurrentPoint(this);
@@ -364,8 +375,9 @@ internal sealed class CellViewport : SkyRenderGlControl
 
     /// <summary>The paint texture picker's state: every landscape texture (LTEX) in the load
     /// order, resolved once on first use, plus the search box's text. The dropdown lists the
-    /// entries whose label matches the search; "Base" (a null texture) stays first.</summary>
-    private readonly List<(string Label, TerrainTexture? Texture)> _paintChoices = [];
+    /// entries whose label matches the search. The base is not a choice: it is the quadrant's
+    /// own base texture (the record's BTXT), and it shows wherever no layer covers.</summary>
+    private readonly List<(string Label, TerrainTexture Texture)> _paintChoices = [];
     private string _paintSearch = "";
     private bool _paintChoicesLoaded;
 
@@ -373,7 +385,6 @@ internal sealed class CellViewport : SkyRenderGlControl
     {
         _paintChoicesLoaded = true;
         _paintChoices.Clear();
-        _paintChoices.Add(("Base", null));
         _paintChoices.AddRange(_session.Game.LandscapeTextures
             .Select(ltex => (Label: ltex.EditorID ?? ltex.FormKey.ToString(),
                 Texture: _session.Loader.LandscapeTexture(ltex.FormKey)))
@@ -410,24 +421,22 @@ internal sealed class CellViewport : SkyRenderGlControl
         ImGui.NewLine();
 
         // The paint target: every landscape texture (LTEX) in the load order, narrowed by
-        // the search box. Selecting the base paints "no layer": every layer under the brush
-        // is erased.
+        // the search box. The base is not a choice — it shows wherever no layer covers; the
+        // Erase tool with no texture selected strips every layer back to it.
         if (!_paintChoicesLoaded) RefreshPaintChoices();
         ImGui.InputText("Search", ref _paintSearch, 64);
         var search = _paintSearch.Trim();
         var matches = string.IsNullOrEmpty(search)
             ? _paintChoices
-            : _paintChoices.Where(c => c.Texture is null
-                || c.Label.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-        int matchIndex = Math.Max(0, matches.FindIndex(c => c.Texture == tool.PaintTexture
-            || (c.Texture is null && tool.PaintTexture is null)));
+            : _paintChoices.Where(c => c.Label.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
+        int matchIndex = matches.FindIndex(c => ReferenceEquals(c.Texture, tool.PaintTexture));
         if (ImGui.Combo("Texture", ref matchIndex, matches.Select(c => c.Label).ToArray(), matches.Count)
             && matchIndex >= 0 && matchIndex < matches.Count)
             tool.PaintTexture = matches[matchIndex].Texture;
         if (tool.PaintTexture is { } painted)
             ImGui.TextDisabled(painted.DiffusePath);
         else
-            ImGui.TextDisabled("paints the base: erases layers");
+            ImGui.TextDisabled("no texture: erase strips every layer");
 
         ImGui.Separator();
         float radius = tool.Radius;

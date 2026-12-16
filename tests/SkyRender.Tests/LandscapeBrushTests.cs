@@ -122,6 +122,28 @@ public class LandscapeBrushTests
     }
 
     [Fact]
+    public void Apply_Paint_WithNoTargetTexture_IsANoOp()
+    {
+        // The base is not paintable: it shows wherever no layer covers. A null target must
+        // not raise the first layer (it used to — FirstOrDefault matched every layer).
+        var cell = Cell(0, 0);
+        var opacity = new float[TerrainCell.QuadrantSide * TerrainCell.QuadrantSide];
+        opacity[0] = 0.4f;
+        cell.Quadrants[0] = new TerrainQuadrant
+        {
+            Base = new TerrainTexture("base.dds"),
+            Layers = [new TerrainLayer(new TerrainTexture("rock.dds"), opacity)],
+        };
+        var registry = Registry(cell);
+
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Paint,
+            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.5f, paintTexture: null);
+
+        cell.Quadrants[0]!.Layers.Should().ContainSingle();
+        cell.Quadrants[0]!.Layers[0].Opacity[0].Should().Be(0.4f);
+    }
+
+    [Fact]
     public void Apply_Paint_OnFullQuadrant_ReplacesLeastPaintedLayer()
     {
         var cell = Cell(0, 0);

@@ -217,6 +217,10 @@ public sealed class ImGuiRenderer : IDisposable
         if (mapped is { } k) ImGui.GetIO().AddKeyEvent(k, down);
     }
 
+    /// <summary>A typed character, for ImGui's InputText fields (the tool window's search
+    /// box). Key events alone never insert text.</summary>
+    public void ForwardCharacter(char ch) => ImGui.GetIO().AddInputCharacter(ch);
+
     private static ImGuiKey? Map(Key key) => key switch
     {
         Key.Tab => ImGuiKey.Tab,

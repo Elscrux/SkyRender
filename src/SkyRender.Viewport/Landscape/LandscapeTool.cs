@@ -314,11 +314,13 @@ public static class LandscapeBrush
             return;
         }
 
-        // Paint: find or create the target texture's layer.
+        // Paint: find or create the target texture's layer. The base is not paintable — it
+        // is what shows wherever no layer covers — so painting with no target texture is a
+        // no-op (use Erase with no target to strip every layer instead).
+        if (texture is null) return;
         var target = quad.Layers.FirstOrDefault(Matches);
         if (target is null)
         {
-            if (texture is null) return;   // the base is already what shows
             var layers = quad.Layers.ToList();
             if (layers.Count < TerrainQuadrant.MaxLayers)
             {
