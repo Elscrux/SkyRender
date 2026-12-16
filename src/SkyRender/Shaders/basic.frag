@@ -313,9 +313,10 @@ float terrainChainWeight(sampler2D layer, float weight) {
 // pattern never stretches past a fraction of a repeat and never jumps when a phase wraps.
 // Returns the tangent-space normal, decoded and normalized (no G flip yet).
 vec3 waterWaveNormal() {
-    vec3 blended = vec3(0.0, 0.0, 1.0);
+    vec3 waves = vec3(0.0);
     vec2 drift0 = vec2(0.0), drift1 = vec2(0.0);
     float w = 0.0;
+    float amp = 1.0;
     if (u_waterHasFlow) {
         // The flow at this pixel: the flowmap is per cell (64x64 over a 4096-unit cell);
         // its row 0 is the north edge while v = 0 reads the image's top, so flip Y. The
@@ -326,26 +327,33 @@ vec3 waterWaveNormal() {
         vec4 f = texture(texture_layer_normal0, flowUv);
         vec2 ab = f.rg * 2.0 - 1.0;
         vec2 flow = ab * max(abs(ab.x), abs(ab.y));   // (east, north) in world X/Y
-        float cycle = u_time * 0.25 * f.a;            // a drift cycle every 4 s at full speed
+        float cycle = u_time * 0.5 * f.a;             // a drift cycle every 2 s at full speed
         float phase0 = fract(cycle);
         float phase1 = fract(cycle + 0.5);
         w = abs(2.0 * phase0 - 1.0);
-        drift0 = flow * phase0 * 0.25;   // a quarter repeat of drift per cycle, at most
-        drift1 = flow * phase1 * 0.25;
+        // The UV offset moves the sampled window, so the pattern visually travels OPPOSITE
+        // the offset - negate to make the water move the way the flowmap says.
+        drift0 = -flow * phase0 * 0.25;   // a quarter repeat of drift per cycle, at most
+        drift1 = -flow * phase1 * 0.25;
+        // The flowmap's scale channel: the wave amplitude at this pixel, 0.5..1.5.
+        amp = 0.5 + f.b;
     }
-    blended += mix(texture(texture_normal, TexCoords + drift0).rgb,
-                   texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
+    vec3 n1 = mix(texture(texture_normal, TexCoords + drift0).rgb,
+                  texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
+    waves += vec3(n1.xy * amp, n1.z);
     if (u_waterHasNoise2) {
         vec2 uv2 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale2);
-        blended += mix(texture(texture_layer_normal1, uv2 + drift0).rgb,
-                       texture(texture_layer_normal1, uv2 + drift1).rgb, w) * 2.0 - 1.0;
+        vec3 n2 = mix(texture(texture_layer_normal1, uv2 + drift0).rgb,
+                      texture(texture_layer_normal1, uv2 + drift1).rgb, w) * 2.0 - 1.0;
+        waves += vec3(n2.xy * amp, n2.z);
     }
     if (u_waterHasNoise3) {
         vec2 uv3 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale3);
-        blended += mix(texture(texture_layer_normal2, uv3 + drift0).rgb,
-                       texture(texture_layer_normal2, uv3 + drift1).rgb, w) * 2.0 - 1.0;
+        vec3 n3 = mix(texture(texture_layer_normal2, uv3 + drift0).rgb,
+                      texture(texture_layer_normal2, uv3 + drift1).rgb, w) * 2.0 - 1.0;
+        waves += vec3(n3.xy * amp, n3.z);
     }
-    return normalize(blended);
+    return normalize(vec3(0.0, 0.0, 1.0) + waves);
 }
 
 // The terrain's blended normal-map sample (0..1 encoded), weighted exactly like its albedo:
@@ -1619,7 +1627,13 @@ void main()
     // The water's reflection colour: per vertex (basic.vert), or the sky gradient per pixel.
     vec3 waterReflected = v_waterReflection.rgb;
     if (u_isWater && u_skyKeyCount > 0) {
-        float s = clamp(-dot(normalize(v_viewSpacePos), normalize(u_skyUpView)), -1.0, 1.0);
+        // The sky the water reflects: the gradient at the elevation of the ray reflected off
+        // the WAVE normal, not the flat surface. The flat-mirror version made the reflection
+        // one constant colour per pixel, so from the side (where the Fresnel makes the
+        // reflection dominate) the water was a featureless sheet; with the wave normal the
+        // waves show in the reflection at every angle and distance.
+        vec3 reflected = reflect(normalize(v_viewSpacePos), normal_viewSpace);
+        float s = clamp(dot(reflected, normalize(u_skyUpView)), -1.0, 1.0);
         waterReflected = skyGradientAt(degrees(asin(s)));
     }
 
