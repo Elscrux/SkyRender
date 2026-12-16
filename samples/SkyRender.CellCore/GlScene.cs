@@ -320,7 +320,7 @@ internal sealed class GlScene : IDisposable
         if (_disposed) return;
         foreach (var gpu in _terrain)
             if (gpu.Cell == cell)
-                GlWorldFactory.RefreshTerrain(gpu, GlWorldFactory.LoaderFor(Textures), Textures.WhiteTexture);
+                GlWorldFactory.RefreshTerrain(gpu, GlWorldFactory.LoaderFor(Textures), Textures.WhiteTexture, Textures.MissingTexture);
         RefreshGrass();
     }
 

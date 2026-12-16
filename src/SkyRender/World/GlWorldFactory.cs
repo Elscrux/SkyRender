@@ -100,19 +100,20 @@ public static class GlWorldFactory
     };
 
     /// <summary>
-    /// Builds a cell's four quadrant meshes. A quadrant with no base texture, or one that can't be
-    /// found, draws on <paramref name="whiteTexture"/>; alpha layers whose texture can't be found
-    /// are left out, and at most <see cref="TerrainQuadrant.MaxLayers"/> are drawn.
+    /// Builds a cell's four quadrant meshes. A quadrant with no base texture draws on
+    /// <paramref name="whiteTexture"/>; a base or alpha layer whose texture can't be found
+    /// draws on <paramref name="missingTexture"/> (magenta), so a broken path is visible.
+    /// At most <see cref="TerrainQuadrant.MaxLayers"/> are drawn.
     /// </summary>
     public static GlTerrainCell CreateTerrain(TerrainCell cell, Func<string, int?> loadTexture, int whiteTexture,
-        TerrainBuildOptions? options = null)
+        int missingTexture, TerrainBuildOptions? options = null)
     {
         var meshes = new List<GlMesh>(4);
         var builtLayers = new IReadOnlyList<TerrainLayer>[4];
         for (int q = 0; q < 4; q++)
         {
             var mesh = new GlMesh();
-            builtLayers[q] = BuildQuadrantLayers(cell, q, loadTexture, out int baseHandle, out int? baseNormal,
+            builtLayers[q] = BuildQuadrantLayers(cell, q, loadTexture, missingTexture, out int baseHandle, out int? baseNormal,
                 out var layerHandles, out var layerNormals);
             var data = WorldMeshBuilder.BuildTerrainQuadrant(cell, (TerrainQuadrantIndex)q, builtLayers[q], options);
             UploadTerrain(mesh, data);
@@ -124,15 +125,17 @@ public static class GlWorldFactory
     }
 
     /// <summary>Resolves one quadrant's drawable layers from the cell's live quadrant data:
-    /// the layers whose texture loads, in record order, at most <see cref="TerrainQuadrant.MaxLayers"/>.
-    /// Returns the list the mesh's weights and material are built against, and the texture
-    /// handles for the base and the layers.</summary>
+    /// the layers in record order, at most <see cref="TerrainQuadrant.MaxLayers"/>. A layer
+    /// whose texture doesn't load is kept and drawn on <paramref name="missingTexture"/>,
+    /// so painted ground shows where the path is broken. Returns the list the mesh's
+    /// weights and material are built against, and the texture handles for the base and
+    /// the layers.</summary>
     private static IReadOnlyList<TerrainLayer> BuildQuadrantLayers(TerrainCell cell, int quadrant,
-        Func<string, int?> loadTexture, out int baseHandle, out int? baseNormal,
+        Func<string, int?> loadTexture, int missingTexture, out int baseHandle, out int? baseNormal,
         out List<int> layerHandles, out List<int?> layerNormals)
     {
         var quad = cell.Quadrants[quadrant];
-        baseHandle = quad?.Base is { } b && loadTexture(b.DiffusePath) is { } h ? h : 0;
+        baseHandle = quad?.Base is { } b ? loadTexture(b.DiffusePath) ?? missingTexture : 0;
         baseNormal = quad?.Base?.NormalPath is { Length: > 0 } bn ? loadTexture(bn) : null;
 
         var layers = new List<TerrainLayer>();
@@ -142,9 +145,8 @@ public static class GlWorldFactory
         foreach (var layer in quad.Layers)
         {
             if (layers.Count == TerrainQuadrant.MaxLayers) break;
-            if (loadTexture(layer.Texture.DiffusePath) is not { } lh) continue;
             layers.Add(layer);
-            layerHandles.Add(lh);
+            layerHandles.Add(loadTexture(layer.Texture.DiffusePath) ?? missingTexture);
             layerNormals.Add(layer.Texture.NormalPath is { Length: > 0 } np ? loadTexture(np) : null);
         }
         return layers;
@@ -174,13 +176,13 @@ public static class GlWorldFactory
     /// re-resolves each quadrant's drawable layers from the cell's live quadrant data
     /// (loading any texture the quadrant gained), rebuilds and re-uploads every quadrant's
     /// mesh and re-applies its material. Call on the GL thread, with the same texture
-    /// loader and white texture the cell was built with.</summary>
+    /// loader, white texture and missing texture the cell was built with.</summary>
     public static void RefreshTerrain(GlTerrainCell gpu, Func<string, int?> loadTexture, int whiteTexture,
-        TerrainBuildOptions? options = null)
+        int missingTexture, TerrainBuildOptions? options = null)
     {
         for (int q = 0; q < 4; q++)
         {
-            var layers = BuildQuadrantLayers(gpu.Cell, q, loadTexture, out int baseHandle, out int? baseNormal,
+            var layers = BuildQuadrantLayers(gpu.Cell, q, loadTexture, missingTexture, out int baseHandle, out int? baseNormal,
                 out var layerHandles, out var layerNormals);
             gpu.Layers[q] = layers;
             var mesh = gpu.Meshes[q];
@@ -195,9 +197,9 @@ public static class GlWorldFactory
         }
     }
 
-    /// <inheritdoc cref="CreateTerrain(TerrainCell, Func{string, int?}, int, TerrainBuildOptions?)"/>
+    /// <inheritdoc cref="CreateTerrain(TerrainCell, Func{string, int?}, int, int, TerrainBuildOptions?)"/>
     public static GlTerrainCell CreateTerrain(TerrainCell cell, GlTextureManager textures, TerrainBuildOptions? options = null)
-        => CreateTerrain(cell, LoaderFor(textures), textures.WhiteTexture, options);
+        => CreateTerrain(cell, LoaderFor(textures), textures.WhiteTexture, textures.MissingTexture, options);
 
     /// <summary>
     /// Builds a water surface mesh. Depth for the shallow-to-deep colour comes from

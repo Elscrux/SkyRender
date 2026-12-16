@@ -36,7 +36,7 @@ public sealed record TerrainBuildOptions
     /// corners are all unpainted takes no contribution from that layer.</summary>
     public float PaintedThreshold { get; init; } = 0.004f;
 
-    /// <summary>How the layers combine (used by <see cref="GlWorldFactory.CreateTerrain(TerrainCell, Func{string, int?}, int, TerrainBuildOptions?)"/>).
+    /// <summary>How the layers combine (used by <see cref="GlWorldFactory.CreateTerrain(TerrainCell, Func{string, int?}, int, int, TerrainBuildOptions?)"/>).
     /// <see cref="TerrainBlendMode.Over"/> matched the game in a side-by-side in-game comparison.</summary>
     public TerrainBlendMode Blend { get; init; } = TerrainBlendMode.Over;
 }

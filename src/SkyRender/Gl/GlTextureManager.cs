@@ -101,6 +101,10 @@ public class GlTextureManager : IDisposable
     /// <summary>A 1x1 white texture used as a fallback when no texture is available.</summary>
     public int WhiteTexture { get; private set; }
 
+    /// <summary>Solid magenta, drawn where a record names a texture that doesn't resolve
+    /// (terrain base or layers). Created in <see cref="Initialize"/>.</summary>
+    public int MissingTexture { get; private set; }
+
     /// <summary>A 1x1 neutral beige skin diffuse, for a substituted mesh whose own textures can't
     /// be found: the NPC's skin textures are UV-mapped to a different mesh, so drawing them would
     /// scramble the skin.</summary>
@@ -135,6 +139,17 @@ public class GlTextureManager : IDisposable
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
         _allTextures.Add(WhiteTexture);
+
+        // The classic "missing asset" magenta: terrain that names a texture which doesn't
+        // resolve draws this, so a broken path is visible instead of silently white.
+        MissingTexture = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, MissingTexture);
+        byte[] magenta = { 255, 0, 255, 255 };
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8,
+            1, 1, 0, PixelFormat.Bgra, PixelType.UnsignedByte, magenta);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        _allTextures.Add(MissingTexture);
 
         NeutralSkinTexture = GL.GenTexture();
         GL.BindTexture(TextureTarget.Texture2D, NeutralSkinTexture);
