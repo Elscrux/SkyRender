@@ -46,8 +46,9 @@ public sealed class TerrainCell
 
     /// <summary>Per-vertex colours (0..1), 33×33 x-fastest, from the record's VCLR (see
     /// <see cref="DecodeColors"/>). The shader divides each by its brightest channel, as the engine
-    /// does, so they tint without darkening. Null: white.</summary>
-    public Vector3[]? Colors { get; init; }
+    /// does, so they tint without darkening. Null: white. Settable: the vertex-colour brush
+    /// creates a white grid on a cell that carried none.</summary>
+    public Vector3[]? Colors { get; set; }
 
     /// <summary>Decodes VNML: three signed bytes (x, y, z) per vertex, 33×33 x-fastest.</summary>
     public static Vector3[] DecodeNormals(ReadOnlySpan<sbyte> xyz)

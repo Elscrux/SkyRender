@@ -419,6 +419,7 @@ internal sealed class CellViewport : SkyRenderGlControl
         ImGui.NewLine();
         ToolButton(LandscapeToolKind.Paint, "Paint");
         ToolButton(LandscapeToolKind.Erase, "Erase");
+        ToolButton(LandscapeToolKind.VertexPaint, "Color");
         ImGui.NewLine();
 
         // The paint target: every landscape texture (LTEX) in the load order, narrowed by
@@ -451,6 +452,11 @@ internal sealed class CellViewport : SkyRenderGlControl
             if (ImGui.DragFloat("Flatten height", ref flatten, 5f)) tool.FlattenHeight = flatten;
             ImGui.SameLine();
             ImGui.TextDisabled("(sampled at stroke start)");
+        }
+        if (tool.Kind == LandscapeToolKind.VertexPaint)
+        {
+            var color = tool.VertexColor;
+            if (ImGui.ColorEdit3("Colour", ref color)) tool.VertexColor = color;
         }
 
         ImGui.Separator();

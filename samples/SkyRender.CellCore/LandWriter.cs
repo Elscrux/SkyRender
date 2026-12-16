@@ -99,6 +99,21 @@ internal sealed class LandWriter
                 }
             o.VertexNormals = new Array2d<P3UInt8>(encoded);
 
+            // Vertex colours: the cell's live colour grid, encoded as the record's
+            // unsigned-byte triples. Only written when the cell carries one — a cell the
+            // walk read without VCLR keeps not having one.
+            if (cell.Colors is { } colors)
+            {
+                var vclr = new P3UInt8[TerrainCell.Side, TerrainCell.Side];
+                for (int y = 0; y < TerrainCell.Side; y++)
+                    for (int x = 0; x < TerrainCell.Side; x++)
+                    {
+                        var c = colors[y * TerrainCell.Side + x];
+                        vclr[x, y] = new P3UInt8(EncodeColorByte(c.X), EncodeColorByte(c.Y), EncodeColorByte(c.Z));
+                    }
+                o.VertexColors = new Array2d<P3UInt8>(vclr);
+            }
+
             // Paint: per quadrant, the base texture (BTXT) and the alpha layers (ATXT +
             // VTXT) in layer order, opacities only where painted.
             o.Layers.Clear();
@@ -171,4 +186,7 @@ internal sealed class LandWriter
     /// the record's unsigned-byte triple (the read casts back to sbyte).</summary>
     private static byte EncodeByte(float component) =>
         unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(component * 127f), sbyte.MinValue, sbyte.MaxValue));
+
+    private static byte EncodeColorByte(float component) =>
+        (byte)Math.Clamp((int)MathF.Round(component * 255f), 0, 255);
 }

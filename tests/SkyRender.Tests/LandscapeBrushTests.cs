@@ -106,6 +106,71 @@ public class LandscapeBrushTests
         cell.HeightAt(16, 16).Should().Be(250f);
     }
 
+    private static System.Numerics.Vector3[] WhiteColors()
+    {
+        var colors = new System.Numerics.Vector3[TerrainCell.Side * TerrainCell.Side];
+        colors.AsSpan().Fill(System.Numerics.Vector3.One);
+        return colors;
+    }
+
+    [Fact]
+    public void Apply_VertexPaint_BlendsTowardsTarget_AndCreatesTheGrid()
+    {
+        // A cell that carried no colour grid gains one filled white — the shader's
+        // default for a missing VCLR — so only the painted vertices change its look.
+        var cell = Cell(0, 0);
+        var registry = Registry(cell);
+
+        LandscapeBrush.Apply(registry, LandscapeToolKind.VertexPaint,
+            new System.Numerics.Vector3(2048f, 2048f, 0f), 512f, 1f, 0f, 0.5f,
+            vertexColor: new System.Numerics.Vector3(1f, 0f, 0f));
+
+        cell.Colors.Should().NotBeNull();
+        // The brush centre is grid vertex (16, 16) at full falloff: the blend factor is
+        // capped at 1, so the centre lands exactly on the target colour.
+        var centre = cell.Colors![16 * TerrainCell.Side + 16];
+        centre.X.Should().BeApproximately(1f, 1e-4f);
+        centre.Y.Should().BeApproximately(0f, 1e-4f);
+        centre.Z.Should().BeApproximately(0f, 1e-4f);
+        // A vertex outside the brush keeps the white default.
+        cell.Colors[0].Should().Be(System.Numerics.Vector3.One);
+    }
+
+    [Fact]
+    public void Apply_VertexPaint_OnSharedEdge_UpdatesNeighbour()
+    {
+        var west = Cell(0, 0);
+        var east = Cell(1, 0);
+        west.Colors = WhiteColors();
+        east.Colors = WhiteColors();
+        var registry = Registry(west, east);
+
+        // A brush centred on the border vertex (world x = the cell size) reaches both
+        // cells' arrays.
+        LandscapeBrush.Apply(registry, LandscapeToolKind.VertexPaint,
+            new System.Numerics.Vector3(TerrainCell.CellSize, 0f, 0f), 200f, 1f, 0f, 0.5f,
+            vertexColor: new System.Numerics.Vector3(0f, 0f, 1f));
+
+        west.Colors![TerrainCell.Side - 1].Z.Should().BeGreaterThan(0.5f);
+        east.Colors![0].Z.Should().BeGreaterThan(0.5f);
+        east.Colors[0].Z.Should().Be(west.Colors[TerrainCell.Side - 1].Z);
+    }
+
+    [Fact]
+    public void Snapshot_CapturesAndRestoresColors()
+    {
+        var cell = Cell(0, 0);
+        cell.Colors = WhiteColors();
+        cell.Colors[0] = new System.Numerics.Vector3(0.2f, 0.4f, 0.6f);
+        var snap = LandscapeCellSnapshot.Of(cell);
+
+        cell.Colors[0] = System.Numerics.Vector3.One;
+        snap.SameAs(LandscapeCellSnapshot.Of(cell)).Should().BeFalse();
+
+        snap.RestoreInto(cell);
+        cell.Colors![0].Should().Be(new System.Numerics.Vector3(0.2f, 0.4f, 0.6f));
+    }
+
     [Fact]
     public void Apply_None_AndPaint_TouchNothing()
     {

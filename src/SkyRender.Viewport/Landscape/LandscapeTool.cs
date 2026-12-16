@@ -26,6 +26,9 @@ public enum LandscapeToolKind
     Paint,
     /// <summary>Paints the selected texture's layer down.</summary>
     Erase,
+    /// <summary>Blends each vertex's colour towards the tool's colour: tints the terrain
+    /// without touching its texture layers (the record's VCLR vertex colours).</summary>
+    VertexPaint,
 }
 
 /// <summary>The landscape tool's live settings and cursor state. A host UI (the demo's
@@ -50,6 +53,10 @@ public sealed class LandscapeToolState
     /// by the paint brushes.</summary>
     public TerrainTexture? PaintTexture { get; set; }
 
+    /// <summary>The colour <see cref="LandscapeToolKind.VertexPaint"/> blends towards,
+    /// 0..1 per channel. Only read by the vertex-colour brush.</summary>
+    public System.Numerics.Vector3 VertexColor { get; set; } = new(1f, 1f, 1f);
+
     /// <summary>Where the brush sits on the terrain (Z-up world units), or null when the
     /// pointer is off the terrain or no tool is engaged. Updated every frame.</summary>
     public System.Numerics.Vector3? Cursor { get; internal set; }
@@ -67,11 +74,19 @@ public sealed class LandscapeCellSnapshot
     /// <summary>The captured height grid (never mutated after capture).</summary>
     public float[] Heights { get; }
 
-    private LandscapeCellSnapshot(float[] heights) => Heights = heights;
+    /// <summary>The captured colour grid, or null when the cell carried none.</summary>
+    public System.Numerics.Vector3[]? Colors { get; }
+
+    private LandscapeCellSnapshot(float[] heights, System.Numerics.Vector3[]? colors)
+    {
+        Heights = heights;
+        Colors = colors;
+    }
 
     public static LandscapeCellSnapshot Of(TerrainCell cell)
     {
-        var snap = new LandscapeCellSnapshot((float[])cell.Heights.Clone());
+        var snap = new LandscapeCellSnapshot((float[])cell.Heights.Clone(),
+            cell.Colors is { } colors ? (System.Numerics.Vector3[])colors.Clone() : null);
         for (int q = 0; q < 4; q++)
         {
             var quad = cell.Quadrants[q];
@@ -88,6 +103,7 @@ public sealed class LandscapeCellSnapshot
     public void RestoreInto(TerrainCell cell)
     {
         Array.Copy(Heights, cell.Heights, Heights.Length);
+        cell.Colors = Colors is { } colors ? (System.Numerics.Vector3[])colors.Clone() : null;
         for (int q = 0; q < 4; q++)
             cell.Quadrants[q] = _quadrants[q] is { } snap
                 ? new TerrainQuadrant { Base = snap.Base, Layers = snap.Layers }
@@ -101,6 +117,12 @@ public sealed class LandscapeCellSnapshot
     {
         if (other is null) return false;
         if (!Heights.AsSpan().SequenceEqual(other.Heights)) return false;
+        if (Colors is { } colors)
+        {
+            if (other.Colors is not { } otherColors) return false;
+            if (!colors.AsSpan().SequenceEqual(otherColors)) return false;
+        }
+        else if (other.Colors is not null) return false;
         for (int q = 0; q < 4; q++)
         {
             var a = _quadrants[q]; var b = other._quadrants[q];
@@ -146,7 +168,8 @@ public static class LandscapeBrush
         System.Numerics.Vector3 centre, float radius, float strength, float flattenHeight, float dt,
         TerrainTexture? paintTexture = null,
         Dictionary<TerrainCell, LandscapeCellSnapshot>? before = null,
-        HashSet<TerrainCell>? structureChanged = null)
+        HashSet<TerrainCell>? structureChanged = null,
+        System.Numerics.Vector3? vertexColor = null)
     {
         var touched = new HashSet<TerrainCell>();
         if (kind == LandscapeToolKind.None || radius <= 0f || strength <= 0f || dt <= 0f) return touched;
@@ -179,6 +202,31 @@ public static class LandscapeBrush
                         float falloff = t * t * (3f - 2f * t);
                         PaintVertex(registry, vertex.X, vertex.Y, kind, paintTexture,
                             strength * falloff * PaintRate * dt, touched, structureChanged);
+                    }
+            }
+            return touched;
+        }
+
+        if (kind == LandscapeToolKind.VertexPaint)
+        {
+            if (vertexColor is not { } target) return touched;
+            foreach (var entry in candidates)
+            {
+                var cell = entry.Cell;
+                for (int y = 0; y < TerrainCell.Side; y++)
+                    for (int x = 0; x < TerrainCell.Side; x++)
+                    {
+                        var vertex = cell.VertexPosition(x, y);
+                        float dx = vertex.X - centre.X, dy = vertex.Y - centre.Y;
+                        float d = MathF.Sqrt(dx * dx + dy * dy);
+                        if (d >= radius) continue;
+                        float t = 1f - d / radius;
+                        float falloff = t * t * (3f - 2f * t);
+                        var colors = cell.Colors ??= NewWhiteColors();
+                        var c = colors[y * TerrainCell.Side + x];
+                        var blended = c + (target - c) * MathF.Min(1f, strength * falloff * BlendRate * dt);
+                        if (System.Numerics.Vector3.DistanceSquared(blended, c) < 1e-8f) continue;
+                        WriteColor(registry, cell, x, y, blended, touched);
                     }
             }
             return touched;
@@ -264,6 +312,40 @@ public static class LandscapeBrush
         if (x == 0 && y == last) Write(registry.At(cell.GridX - 1, cell.GridY + 1)?.Cell, last, 0);
         if (x == last && y == 0) Write(registry.At(cell.GridX + 1, cell.GridY - 1)?.Cell, 0, last);
         if (x == 0 && y == 0) Write(registry.At(cell.GridX - 1, cell.GridY - 1)?.Cell, last, last);
+    }
+
+    /// <summary>Writes one vertex's colour into every cell that shares it — the same
+    /// shared-vertex rule as <see cref="WriteHeight"/>. A cell that carried no colour
+    /// grid gains one filled white (the shader's default for a missing VCLR), so only
+    /// the painted vertex changes its look.</summary>
+    public static void WriteColor(LandscapeRegistry registry, TerrainCell cell, int x, int y,
+        System.Numerics.Vector3 value, HashSet<TerrainCell>? touched = null)
+    {
+        void Write(TerrainCell? target, int lx, int ly)
+        {
+            if (target is null) return;
+            target.Colors ??= NewWhiteColors();
+            target.Colors[ly * TerrainCell.Side + lx] = value;
+            touched?.Add(target);
+        }
+
+        int last = TerrainCell.Side - 1;
+        Write(cell, x, y);
+        if (x == last) Write(registry.At(cell.GridX + 1, cell.GridY)?.Cell, 0, y);
+        if (x == 0) Write(registry.At(cell.GridX - 1, cell.GridY)?.Cell, last, y);
+        if (y == last) Write(registry.At(cell.GridX, cell.GridY + 1)?.Cell, x, 0);
+        if (y == 0) Write(registry.At(cell.GridX, cell.GridY - 1)?.Cell, x, last);
+        if (x == last && y == last) Write(registry.At(cell.GridX + 1, cell.GridY + 1)?.Cell, 0, 0);
+        if (x == 0 && y == last) Write(registry.At(cell.GridX - 1, cell.GridY + 1)?.Cell, last, 0);
+        if (x == last && y == 0) Write(registry.At(cell.GridX + 1, cell.GridY - 1)?.Cell, 0, last);
+        if (x == 0 && y == 0) Write(registry.At(cell.GridX - 1, cell.GridY - 1)?.Cell, last, last);
+    }
+
+    private static System.Numerics.Vector3[] NewWhiteColors()
+    {
+        var colors = new System.Numerics.Vector3[TerrainCell.Side * TerrainCell.Side];
+        colors.AsSpan().Fill(System.Numerics.Vector3.One);
+        return colors;
     }
 
     /// <summary>Paints one world vertex into every cell and quadrant that shares it: the

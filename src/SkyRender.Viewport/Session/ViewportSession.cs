@@ -762,7 +762,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     {
         var tool = LandscapeTool;
         var touched = LandscapeBrush.Apply(Landscape, tool.Kind, centre, tool.Radius, tool.Strength,
-            stroke.FlattenHeight, dt, tool.PaintTexture, stroke.Before, stroke.StructureChanged);
+            stroke.FlattenHeight, dt, tool.PaintTexture, stroke.Before, stroke.StructureChanged, tool.VertexColor);
         foreach (var cell in touched)
             if (Landscape.Entries.FirstOrDefault(e => e.Cell == cell) is { } entry)
                 for (int q = 0; q < 4; q++) SkyRender.World.GlWorldFactory.UpdateTerrainQuadrant(entry.Gpu, q);
