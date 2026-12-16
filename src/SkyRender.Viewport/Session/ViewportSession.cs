@@ -693,6 +693,11 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         public readonly Dictionary<SkyRender.World.TerrainCell, LandscapeCellSnapshot> Before = [];
         public readonly HashSet<SkyRender.World.TerrainCell> StructureChanged = [];
         public float FlattenHeight;
+        // Drag: the height and pointer Y the stroke started at; the target height follows
+        // the pointer's vertical travel from here, scaled to world units at the brush's depth.
+        public float DragStartZ;
+        public float DragStartMouseY;
+        public float DragWorldPerPixel;
     }
 
     private LandscapeStroke? _landscapeStroke;
@@ -716,6 +721,8 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
         if (_landscapeStroke is { } stroke)
         {
+            if (tool.Kind == LandscapeToolKind.Drag)
+                stroke.FlattenHeight = stroke.DragStartZ + (stroke.DragStartMouseY - state.MouseY) * stroke.DragWorldPerPixel;
             ApplyBrush(stroke, hit.WorldPoint, dt);
             if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndLandscapeStroke();
             return;
@@ -728,8 +735,27 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             tool.StrokeActive = true;
             tool.FlattenHeight = hit.WorldPoint.Z;
             _landscapeStroke = new LandscapeStroke { FlattenHeight = hit.WorldPoint.Z };
+            if (tool.Kind == LandscapeToolKind.Drag)
+            {
+                _landscapeStroke.DragStartZ = hit.WorldPoint.Z;
+                _landscapeStroke.DragStartMouseY = state.MouseY;
+                _landscapeStroke.DragWorldPerPixel = WorldPerPixelAt(hit.WorldPoint, viewportHeight);
+            }
             ApplyBrush(_landscapeStroke, hit.WorldPoint, dt);
         }
+    }
+
+    /// <summary>World units one screen pixel spans at the given point's depth — the scale that
+    /// makes a drag follow the pointer 1:1.</summary>
+    private float WorldPerPixelAt(System.Numerics.Vector3 worldPoint, int viewportHeight)
+    {
+        if (Camera is SkyRender.TopDownCamera topDown)
+            return (topDown.East - topDown.West) / MathF.Max(1, viewportHeight);
+        var eye = Camera.GetEyePosition();
+        var point = SkyRender.World.WorldMeshBuilder.ToYUp(worldPoint);
+        var distance = Vector3.Distance(eye, new Vector3(point.X, point.Y, point.Z));
+        var fov = MathHelper.DegreesToRadians(Camera.FieldOfView);
+        return 2f * distance * MathF.Tan(fov * 0.5f) / MathF.Max(1, viewportHeight);
     }
 
     private void ApplyBrush(LandscapeStroke stroke, System.Numerics.Vector3 centre, float dt)

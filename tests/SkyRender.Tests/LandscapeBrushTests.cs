@@ -91,6 +91,22 @@ public class LandscapeBrushTests
     }
 
     [Fact]
+    public void Apply_Drag_ConvergesToTargetImmediately_RegardlessOfDt()
+    {
+        // Drag follows the pointer 1:1: the centre snaps to the target the first frame it
+        // covers it, however small the frame time — unlike Flatten, which eases with dt.
+        var cell = Cell(0, 0);
+        cell.Heights[16 * TerrainCell.Side + 16] = 1000f;
+        var registry = Registry(cell);
+
+        LandscapeBrush.Apply(registry, LandscapeToolKind.Drag,
+            new System.Numerics.Vector3(2048f, 2048f, 0f), radius: 512f, strength: 1f,
+            flattenHeight: 250f, dt: 0.001f);
+
+        cell.HeightAt(16, 16).Should().Be(250f);
+    }
+
+    [Fact]
     public void Apply_None_AndPaint_TouchNothing()
     {
         var cell = Cell(0, 0);

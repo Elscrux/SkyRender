@@ -17,6 +17,9 @@ public enum LandscapeToolKind
     Lower,
     /// <summary>Drags the terrain towards the height sampled where the stroke started.</summary>
     Flatten,
+    /// <summary>Grabs the terrain under the brush and follows the pointer's vertical
+    /// movement: dragging up raises, down lowers, 1:1 with the cursor at the brush's depth.</summary>
+    Drag,
     /// <summary>Blends each vertex towards the average of its neighbours.</summary>
     Smooth,
     /// <summary>Paints the selected texture's layer up (the base texture erases every layer).</summary>
@@ -202,6 +205,10 @@ public static class LandscapeBrush
                         LandscapeToolKind.Raise => h + strength * falloff * SculptRate * dt,
                         LandscapeToolKind.Lower => h - strength * falloff * SculptRate * dt,
                         LandscapeToolKind.Flatten => h + (flattenHeight - h) * MathF.Min(1f, strength * falloff * BlendRate * dt),
+                        // Drag follows the pointer 1:1: the blend factor is the falloff alone
+                        // (the centre snaps to the target the first frame it covers it), so
+                        // the terrain tracks the cursor instead of easing towards it.
+                        LandscapeToolKind.Drag => h + (flattenHeight - h) * MathF.Min(1f, strength * falloff),
                         LandscapeToolKind.Smooth => h + (NeighbourAverage(cell, x, y) - h) * MathF.Min(1f, strength * falloff * BlendRate * dt),
                         _ => h,
                     };

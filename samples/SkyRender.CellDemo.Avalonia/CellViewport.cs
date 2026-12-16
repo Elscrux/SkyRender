@@ -414,6 +414,7 @@ internal sealed class CellViewport : SkyRenderGlControl
         ToolButton(LandscapeToolKind.Lower, "Lower");
         ImGui.NewLine();
         ToolButton(LandscapeToolKind.Flatten, "Flatten");
+        ToolButton(LandscapeToolKind.Drag, "Drag");
         ToolButton(LandscapeToolKind.Smooth, "Smooth");
         ImGui.NewLine();
         ToolButton(LandscapeToolKind.Paint, "Paint");
