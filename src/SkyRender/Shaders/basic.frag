@@ -336,10 +336,9 @@ vec3 waterWaveNormal() {
         // the offset - negate to make the water move the way the flowmap says.
         drift0 = -flow * phase0 * 0.25;   // a quarter repeat of drift per cycle, at most
         drift1 = -flow * phase1 * 0.25;
-        // The flowmap's scale channel: the wave amplitude at this pixel. 0 flattens the
-        // water, 1 is full waves (twice the old floor-less range, so painting a small
-        // scale visibly calms the surface).
-        amp = f.b * 2.0;
+        // The flowmap's scale channel: the wave amplitude at this pixel. The 0.5 base keeps
+        // small scales visible (a painted scale of 0 still leaves gentle waves); 1 is full.
+        amp = 0.5 + f.b;
     }
     vec3 n1 = mix(texture(texture_normal, TexCoords + drift0).rgb,
                   texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
@@ -1656,11 +1655,14 @@ void main()
             float range = max(far - u_waterFog.x, 1.0e-3);
             rm = 1.0 - pow(clamp((far - min(waterDepth, far)) / range, 0.0, 1.0), max(u_waterFog.z, 0.0));
         }
-        // Fresnel per pixel with the WAVE normal (Community Shaders computes NdotV per pixel, not
-        // per vertex): the waves tilt parts of the surface toward the viewer, raising the Fresnel
-        // there, so the reflection varies pixel to pixel - the streaks that make the water read as
-        // water from the side, where the flat-normal vertex value gives one flat fraction.
-        float cosI = clamp(dot(-normalize(v_viewSpacePos), normal_viewSpace), 0.0, 1.0);
+        // Fresnel per pixel (Community Shaders computes NdotV per pixel, not per vertex), but
+        // with a softened normal: the full wave normal swings the Fresnel between its floor and
+        // 1 from pixel to pixel, which reads as harsh speckle from the side. Blending the flat
+        // normal with the wave one keeps a visible wave-driven variation without the speckle.
+        // The reflection ray above keeps the full wave normal, so the streaks stay sharp.
+        vec3 flatNormal = normalize(u_skyUpView);
+        vec3 fresnelNormal = normalize(mix(flatNormal, normal_viewSpace, 0.3));
+        float cosI = clamp(dot(-normalize(v_viewSpacePos), fresnelNormal), 0.0, 1.0);
         float f0 = clamp(u_waterFresnel, 0.0, 1.0);
         float fres = f0 + (1.0 - f0) * pow(1.0 - cosI, 5.0);
         float sf = mix(1.0, fres * u_waterReflectivity * rm, v_waterTerms.y);
