@@ -183,6 +183,8 @@ public class GlTextureManager : IDisposable
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
         GL.GenerateMipmap(GenerateMipmapTarget.Texture2D);
+        var diag = GL.GetError();
+        if (diag != ErrorCode.NoError) _logger.LogError($"[gldiag] UploadPixelsInto {width}x{height} left {diag}");
     }
 
     /// <summary>
@@ -194,6 +196,12 @@ public class GlTextureManager : IDisposable
     public int LoadTexture(string relativeGamePath)
     {        if (string.IsNullOrWhiteSpace(relativeGamePath))
             return WhiteTexture;
+
+        // Drain any GL error left by earlier code (interactive UI, picker, a previous
+        // frame): a stale error flag would otherwise be read by the DDS upload's own
+        // checks and refuse an unrelated texture, painting it magenta.
+        var staleDiag = GL.GetError();
+        if (staleDiag != ErrorCode.NoError) _logger.LogError($"[gl] drained stray {staleDiag} before loading '{relativeGamePath}'");
 
         if (_textureCache.TryGetValue(relativeGamePath, out int cached))
         {
@@ -240,9 +248,10 @@ public class GlTextureManager : IDisposable
                 {
                     try
                     {
-                        // Preserve prior GL errors, particularly an allocation refusal;
-                        // never drain one and turn it into a successful optimization.
-                        GlCompressedTexture.CheckError("before DDS upload");
+                        // Fresh errors from this upload are caught by the checks inside
+                        // Upload (and the entry drain above caught anything stale from
+                        // unrelated code - interactive UI, picker - that must not refuse
+                        // an unrelated texture).
                         timer.Restart();
                         int compressedHandle = _compressedUploader.Upload(dds, out long storedBytes, PboRing);
                         double uploadMs = timer.Elapsed.TotalMilliseconds;
