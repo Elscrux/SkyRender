@@ -1038,8 +1038,15 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         }
 
         // Hover: only while no button is held (a drag is navigation, not pointing) and the
-        // pointer actually moved.
-        if (_selectionOptions.HoverEnabled && state.HeldButtons.Count == 0 &&
+        // pointer actually moved. With a landscape tool engaged the pointer over the terrain
+        // means the brush cursor, not pointing — the hover stands down and any highlight it
+        // left is cleared for as long as the tool is up.
+        if (LandscapeTool.Kind != LandscapeToolKind.None)
+        {
+            if (_hovered is { }) SetHovered(null);
+            _hoverChecked = false;
+        }
+        else if (_selectionOptions.HoverEnabled && state.HeldButtons.Count == 0 &&
             (state.MouseDX != 0 || state.MouseDY != 0 || _hovered is null && !_hoverChecked))
         {
             _hoverChecked = true;
