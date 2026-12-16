@@ -171,6 +171,55 @@ public class LandscapeBrushTests
         cell.Colors![0].Should().Be(new System.Numerics.Vector3(0.2f, 0.4f, 0.6f));
     }
 
+    private static (LandscapeRegistry Registry, WaterSurface Surface) FlowRegistry()
+    {
+        var surface = new WaterSurface(0f, 0f, 0f, TerrainCell.CellSize, TerrainCell.CellSize,
+            new WaterMaterial(System.Numerics.Vector3.One, System.Numerics.Vector3.One,
+                System.Numerics.Vector3.One, 0f, 0f))
+        { Flowmap = WaterFlowmap.Blank() };
+        var registry = new LandscapeRegistry();
+        registry.RegisterWater(surface, null!);
+        return (registry, surface);
+    }
+
+    [Fact]
+    public void ApplyFlow_Direction_BlendsThroughTheWrapAround()
+    {
+        // 350° towards 10° must go through 0° (the vector blend), not backwards through 180°.
+        var (registry, surface) = FlowRegistry();
+        int centre = WaterFlowmap.Index(32, 32);   // world (2048, 2048) is flowmap pixel (32, 32)
+        surface.Flowmap!.Direction[centre] = WaterFlowmap.DirectionFromAngleDegrees(350f);
+
+        LandscapeBrush.ApplyFlow(registry, new System.Numerics.Vector2(2048f, 2048f), 256f, 0.5f,
+            WaterFlowBrushMode.Direction, directionDegrees: 10f, speed: 0f, scale: 0f);
+
+        var d = surface.Flowmap.Direction[centre];
+        (MathF.Atan2(d.Y, d.X) * 180f / MathF.PI).Should().BeApproximately(0f, 2f);
+    }
+
+    [Fact]
+    public void ApplyFlow_Speed_LerpsTowardsTarget_LeavingTheRestAlone()
+    {
+        var (registry, surface) = FlowRegistry();
+
+        LandscapeBrush.ApplyFlow(registry, new System.Numerics.Vector2(2048f, 2048f), 256f, 1f,
+            WaterFlowBrushMode.Speed, 0f, speed: 0f, scale: 0f);
+
+        surface.Flowmap!.Speed[WaterFlowmap.Index(32, 32)].Should().BeLessThan(0.2f);
+        surface.Flowmap.Speed[0].Should().Be(1f);   // a pixel outside the brush keeps its speed
+    }
+
+    [Fact]
+    public void ApplyFlow_Scale_LerpsTowardsTarget()
+    {
+        var (registry, surface) = FlowRegistry();
+
+        LandscapeBrush.ApplyFlow(registry, new System.Numerics.Vector2(2048f, 2048f), 256f, 1f,
+            WaterFlowBrushMode.Scale, 0f, speed: 0f, scale: 0f);
+
+        surface.Flowmap!.Scale[WaterFlowmap.Index(32, 32)].Should().BeLessThan(0.2f);
+    }
+
     [Fact]
     public void Apply_None_AndPaint_TouchNothing()
     {

@@ -11,6 +11,17 @@ public sealed record WaterSurface(float Height, float X0, float Y0, float X1, fl
 {
     /// <summary>A label for logs and the mesh's shape name.</summary>
     public string Label { get; init; } = "water";
+
+    /// <summary>The cell's water flowmap (the Creation Kit 2 <c>Flow.{x}.{y}.dds</c> file), or
+    /// null when the cell has none — the water then animates with the default flow. Settable:
+    /// the flow brush creates a blank one on a surface that carried none, and undo/redo
+    /// write snapshots back.</summary>
+    public WaterFlowmap? Flowmap { get; set; }
+
+    /// <summary>The filename of the mod the flowmap convention keys on (the worldspace's
+    /// mod): <c>Textures\Water\&lt;this&gt;\Flow.{x}.{y}.dds</c>. Null when the host didn't
+    /// say — the demo's flowmap export skips such surfaces.</summary>
+    public string? FlowmapMod { get; init; }
 }
 
 /// <summary>
@@ -29,6 +40,13 @@ public sealed record WaterMaterial(
 
     /// <summary>World units per repeat of the noise texture; values near zero mean 1024.</summary>
     public float NoiseUvScale { get; init; } = 1024f;
+
+    /// <summary>The water type's second and third noise layers (the engine blends three wave
+    /// normal maps, each at its own scale), or null when the record carries none.</summary>
+    public string? NoiseLayerTwoTexturePath { get; init; }
+    public string? NoiseLayerThreeTexturePath { get; init; }
+    public float NoiseLayerTwoUvScale { get; init; } = 1024f;
+    public float NoiseLayerThreeUvScale { get; init; } = 1024f;
 
     /// <summary>Depth (world units) over which shallow fades to deep and the surface closes up to
     /// opaque. 192 is about wading depth.</summary>

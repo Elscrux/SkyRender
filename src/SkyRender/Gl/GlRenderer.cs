@@ -1250,6 +1250,11 @@ public class GlRenderer : IDisposable
     /// is applied in the model matrix rather than per-mesh.</summary>
     public float ModelScale { get; set; } = 1.0f;
 
+    /// <summary>Seconds since the renderer's first frame — drives the water flow animation
+    /// (the wave normal's UV scroll). Read by the shader as <c>u_time</c>.</summary>
+    public float TimeSeconds { get; private set; }
+    private System.Diagnostics.Stopwatch? _clock;
+
     // ===================================================================
     //  SECTION CLIP PLANE
     // ===================================================================
@@ -1891,6 +1896,8 @@ public class GlRenderer : IDisposable
     {
         if (!_initialized || _shader == null) return;
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
+        _clock ??= System.Diagnostics.Stopwatch.StartNew();
+        TimeSeconds = (float)_clock.Elapsed.TotalSeconds;
         // The scene arms depth test, cull face and the LEQUAL depth function once at init
         // and every pass relies on them staying set. A host overlay that draws between
         // frames (an ImGui pass, a native toolbar) can leak a disable; re-arm here so one
@@ -4699,6 +4706,32 @@ public class GlRenderer : IDisposable
             }
             shader.SetFloat("u_waterFresnel", mesh.WaterFresnel);
             shader.SetFloat("u_waterNoiseFalloff", mesh.WaterNoiseFalloff);
+            // Water flow: the flowmap rides the first terrain layer-normal unit and the water
+            // type's second/third noise layers the next two (no water mesh is terrain,
+            // projected or LOD-noise, so nothing else samples them on this draw). The shader
+            // blends the three wave normals and scrolls them along the flow over time.
+            bool flow = mesh.WaterFlowTexture != 0 && _terrainLayerNormalSlots >= 1;
+            shader.SetBool("u_waterHasFlow", flow);
+            if (flow)
+            {
+                BindTexture2D(TerrainLayerNormalFirstUnit, mesh.WaterFlowTexture);
+                shader.SetFloat("u_time", TimeSeconds);
+                shader.SetFloat("u_waterNoiseUvScale", MathF.Max(mesh.WaterNoiseUvScale, 1e-3f));
+                bool noise2 = mesh.WaterNoiseTexture2 != 0 && _terrainLayerNormalSlots >= 2;
+                bool noise3 = mesh.WaterNoiseTexture3 != 0 && _terrainLayerNormalSlots >= 3;
+                shader.SetBool("u_waterHasNoise2", noise2);
+                shader.SetBool("u_waterHasNoise3", noise3);
+                if (noise2)
+                {
+                    BindTexture2D(TerrainLayerNormalFirstUnit + 1, mesh.WaterNoiseTexture2);
+                    shader.SetFloat("u_waterNoiseUvScale2", MathF.Max(mesh.WaterNoiseUvScale2, 1e-3f));
+                }
+                if (noise3)
+                {
+                    BindTexture2D(TerrainLayerNormalFirstUnit + 2, mesh.WaterNoiseTexture3);
+                    shader.SetFloat("u_waterNoiseUvScale3", MathF.Max(mesh.WaterNoiseUvScale3, 1e-3f));
+                }
+            }
             bool sceneDepth = mesh.WaterSceneDepth && _waterDepthBound;
             shader.SetBool("u_waterSceneDepth", sceneDepth);
             if (sceneDepth)

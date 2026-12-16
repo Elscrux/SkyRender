@@ -12,6 +12,11 @@ namespace SkyRender.Viewport.Landscape;
 /// host API can address terrain by grid coordinates or node.</summary>
 public sealed record LandscapeEntry(TerrainCell Cell, GlTerrainCell Gpu, ulong NodeId);
 
+/// <summary>One registered water surface: the host's plain-data <see cref="WaterSurface"/>
+/// (whose flowmap the flow brush paints) and its GPU mesh (whose flow texture the debounced
+/// refresh re-uploads).</summary>
+public sealed record WaterEntry(WaterSurface Surface, GlMesh Mesh);
+
 /// <summary>The session's registry of loaded landscape cells. The installer fills it (via
 /// <see cref="ViewportSession.Landscape"/>); the landscape tool finds the cells a brush
 /// touches through it, and the host API addresses cells by grid coordinates through it.
@@ -20,6 +25,7 @@ public sealed class LandscapeRegistry
 {
     private readonly Dictionary<ulong, LandscapeEntry> _byNode = [];
     private readonly Dictionary<(int, int), LandscapeEntry> _byGrid = [];
+    private readonly Dictionary<(int, int), WaterEntry> _waterByGrid = [];
 
     /// <summary>Registers one cell. Re-registering the same node replaces the entry (a cell
     /// reinstalled after a scene swap); registering a node that already carries a different
@@ -45,6 +51,40 @@ public sealed class LandscapeRegistry
     public LandscapeEntry? ByNode(ulong nodeId) => _byNode.GetValueOrDefault(nodeId);
 
     public LandscapeEntry? At(int gridX, int gridY) => _byGrid.GetValueOrDefault((gridX, gridY));
+
+    /// <summary>Registers one water surface, keyed on the grid square it covers (a surface
+    /// spans one cell). Re-registering the square replaces the entry.</summary>
+    public void RegisterWater(WaterSurface surface, GlMesh mesh)
+    {
+        int gx = (int)MathF.Floor((surface.X0 + surface.X1) * 0.5f / TerrainCell.CellSize);
+        int gy = (int)MathF.Floor((surface.Y0 + surface.Y1) * 0.5f / TerrainCell.CellSize);
+        _waterByGrid[(gx, gy)] = new WaterEntry(surface, mesh);
+    }
+
+    /// <summary>The water surface over a world XY, or null when that square has none loaded.</summary>
+    public WaterEntry? WaterAt(float x, float y)
+    {
+        int gx = (int)MathF.Floor(x / TerrainCell.CellSize), gy = (int)MathF.Floor(y / TerrainCell.CellSize);
+        return _waterByGrid.GetValueOrDefault((gx, gy));
+    }
+
+    /// <summary>Every registered water surface, unordered.</summary>
+    public IEnumerable<WaterEntry> WaterEntries => _waterByGrid.Values;
+
+    /// <summary>The water surfaces whose squares a brush circle (world XY centre and radius)
+    /// touches.</summary>
+    public IEnumerable<WaterEntry> WaterUnder(System.Numerics.Vector2 centre, float radius)
+    {
+        foreach (var entry in _waterByGrid.Values)
+        {
+            var origin = new System.Numerics.Vector2(entry.Surface.X0, entry.Surface.Y0);
+            var closest = new System.Numerics.Vector2(
+                Math.Clamp(centre.X, origin.X, origin.X + TerrainCell.CellSize),
+                Math.Clamp(centre.Y, origin.Y, origin.Y + TerrainCell.CellSize));
+            var d = closest - centre;
+            if (d.LengthSquared() <= radius * radius) yield return entry;
+        }
+    }
 
     /// <summary>Every registered cell, unordered.</summary>
     public IEnumerable<LandscapeEntry> Entries => _byNode.Values;

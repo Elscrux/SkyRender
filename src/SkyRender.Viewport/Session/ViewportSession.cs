@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using OpenTK.Mathematics;
 using SkyRender.Viewport.Debug;
 using SkyRender.Viewport.Editing;
@@ -698,6 +699,13 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         public float DragStartZ;
         public float DragStartMouseY;
         public float DragWorldPerPixel;
+        // Flow: the touched surfaces' flowmaps before the stroke, for the undo entry.
+        public readonly Dictionary<SkyRender.World.WaterSurface, SkyRender.World.WaterFlowmap> FlowBefore = [];
+        public readonly HashSet<SkyRender.World.WaterSurface> FlowTouched = [];
+        // Flow direction brush: the cursor's previous world position — the drag movement
+        // between it and the current one defines the flow direction (the plugin's canvas
+        // does the same; a direction needs a movement, so nothing paints until one exists).
+        public System.Numerics.Vector3? FlowLastCursor;
     }
 
     private LandscapeStroke? _landscapeStroke;
@@ -723,7 +731,8 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         {
             if (tool.Kind == LandscapeToolKind.Drag)
                 stroke.FlattenHeight = stroke.DragStartZ + (stroke.DragStartMouseY - state.MouseY) * stroke.DragWorldPerPixel;
-            ApplyBrush(stroke, hit.WorldPoint, dt);
+            if (tool.Kind == LandscapeToolKind.WaterFlow) ApplyFlowStroke(stroke, hit.WorldPoint);
+            else ApplyBrush(stroke, hit.WorldPoint, dt);
             if (!state.IsDown(PendingButton(Input, ViewportAction.Select))) EndLandscapeStroke();
             return;
         }
@@ -741,8 +750,65 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
                 _landscapeStroke.DragStartMouseY = state.MouseY;
                 _landscapeStroke.DragWorldPerPixel = WorldPerPixelAt(hit.WorldPoint, viewportHeight);
             }
-            ApplyBrush(_landscapeStroke, hit.WorldPoint, dt);
+            if (tool.Kind == LandscapeToolKind.WaterFlow) ApplyFlowStroke(_landscapeStroke, hit.WorldPoint);
+            else ApplyBrush(_landscapeStroke, hit.WorldPoint, dt);
         }
+    }
+
+    /// <summary>One flow-brush step. The Direction mode takes the flow direction from the
+    /// drag: the movement from the cursor's previous position to the current one is the
+    /// direction (world space, north = +Y), and the brush paints dabs along that segment
+    /// so a fast stroke leaves no gaps — the plugin's canvas overlay does the same. Speed
+    /// and Scale paint at the cursor alone. Every touched surface's flowmap refresh is
+    /// scheduled (debounced), so the water animates the new flow shortly after the brush
+    /// goes quiet.</summary>
+    private void ApplyFlowStroke(LandscapeStroke stroke, System.Numerics.Vector3 centre)
+    {
+        var tool = LandscapeTool;
+        var touched = new HashSet<SkyRender.World.WaterSurface>();
+
+        if (tool.FlowMode == WaterFlowBrushMode.Direction)
+        {
+            if (stroke.FlowLastCursor is { } last)
+            {
+                float dx = centre.X - last.X, dy = centre.Y - last.Y;
+                if (dx * dx + dy * dy > 1e-6f)
+                {
+                    float degrees = MathF.Atan2(dy, dx) * 180f / MathF.PI;
+                    // Dabs along the segment, half a radius apart.
+                    float length = MathF.Sqrt(dx * dx + dy * dy);
+                    int steps = Math.Max(1, (int)MathF.Ceiling(length / MathF.Max(tool.Radius * 0.5f, 1f)));
+                    for (int i = 1; i <= steps; i++)
+                    {
+                        float t = i / (float)steps;
+                        var point = new System.Numerics.Vector3(last.X + dx * t, last.Y + dy * t, centre.Z);
+                        PaintFlowDab(stroke, point, degrees, touched);
+                    }
+                }
+            }
+        }
+        else
+        {
+            PaintFlowDab(stroke, centre, 0f, touched);
+        }
+
+        stroke.FlowLastCursor = centre;
+        foreach (var surface in touched)
+        {
+            stroke.FlowTouched.Add(surface);
+            if (Landscape.WaterEntries.FirstOrDefault(w => ReferenceEquals(w.Surface, surface)) is { } entry)
+                ScheduleFlowmapRefresh(surface, entry.Mesh);
+        }
+    }
+
+    private void PaintFlowDab(LandscapeStroke stroke, System.Numerics.Vector3 centre, float directionDegrees,
+        HashSet<SkyRender.World.WaterSurface> touched)
+    {
+        var tool = LandscapeTool;
+        var painted = LandscapeBrush.ApplyFlow(Landscape, new System.Numerics.Vector2(centre.X, centre.Y),
+            tool.Radius, tool.Strength, tool.FlowMode, directionDegrees, tool.FlowSpeed, tool.FlowScale,
+            stroke.FlowBefore);
+        foreach (var surface in painted) touched.Add(surface);
     }
 
     /// <summary>World units one screen pixel spans at the given point's depth — the scale that
@@ -790,6 +856,60 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             RaiseLandscapeChanged(cell);
         }
         if (entries.Count > 0) PushEdit(new LandscapeEdit(entries));
+
+        // Flow: the touched surfaces whose flowmap actually changed, before vs after.
+        var flowEntries = new List<(SkyRender.World.WaterSurface, GlMesh, SkyRender.World.WaterFlowmap, SkyRender.World.WaterFlowmap)>();
+        foreach (var surface in stroke.FlowTouched)
+        {
+            if (surface.Flowmap is not { } after) continue;
+            if (!stroke.FlowBefore.TryGetValue(surface, out var before) || after.SameAs(before)) continue;
+            if (Landscape.WaterEntries.FirstOrDefault(w => ReferenceEquals(w.Surface, surface)) is not { } entry) continue;
+            flowEntries.Add((surface, entry.Mesh, before, after.Clone()));
+        }
+        if (flowEntries.Count > 0) PushEdit(new WaterFlowEdit(flowEntries));
+    }
+
+    /// <summary>The host's raw-pixel texture upload, wired to its texture manager: the debounced
+    /// flowmap refresh paints into the texture the water mesh already samples. Parameters are
+    /// (texture handle, BGRA pixels, width, height).</summary>
+    public Action<int, byte[], int, int>? FlowmapUploader { get; set; }
+
+    private sealed class PendingFlowRefresh
+    {
+        public required SkyRender.World.WaterSurface Surface;
+        public required GlMesh Mesh;
+        public long DueTicks;
+    }
+
+    private readonly List<PendingFlowRefresh> _pendingFlowRefreshes = [];
+    private static readonly TimeSpan FlowRefreshDelay = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>Schedules the water mesh's flow texture to re-upload from the surface's
+    /// flowmap once the brush has been quiet for <see cref="FlowRefreshDelay"/> — a stroke
+    /// touches the texture every frame, so the upload waits out the stroke (and any quick
+    /// follow-up) instead of running per frame.</summary>
+    internal void ScheduleFlowmapRefresh(SkyRender.World.WaterSurface surface, GlMesh mesh)
+    {
+        long due = Stopwatch.GetTimestamp() + (long)(FlowRefreshDelay.TotalSeconds * Stopwatch.Frequency);
+        var pending = _pendingFlowRefreshes.FirstOrDefault(p => ReferenceEquals(p.Surface, surface));
+        if (pending is null) _pendingFlowRefreshes.Add(new PendingFlowRefresh { Surface = surface, Mesh = mesh, DueTicks = due });
+        else pending.DueTicks = due;
+    }
+
+    /// <summary>Uploads the flowmaps whose debounce has expired. Called once per frame from
+    /// <see cref="Update"/>.</summary>
+    private void FlushFlowmapRefreshes()
+    {
+        if (_pendingFlowRefreshes.Count == 0) return;
+        long now = Stopwatch.GetTimestamp();
+        for (int i = _pendingFlowRefreshes.Count - 1; i >= 0; i--)
+        {
+            var p = _pendingFlowRefreshes[i];
+            if (now < p.DueTicks) continue;
+            _pendingFlowRefreshes.RemoveAt(i);
+            if (FlowmapUploader is { } upload && p.Mesh.WaterFlowTexture != 0 && p.Surface.Flowmap is { } map)
+                upload(p.Mesh.WaterFlowTexture, map.Encode(), SkyRender.World.WaterFlowmap.Size, SkyRender.World.WaterFlowmap.Size);
+        }
     }
 
     /// <summary>The brush cursor: a circle on the terrain surface (each sample projected
@@ -858,6 +978,9 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         // left button sculpts instead of orbiting or selecting (the Select trigger is
         // consumed before the gizmo and the navigation see it).
         UpdateLandscapeTool(dt, viewportWidth, viewportHeight);
+
+        // The water flowmaps the brush touched re-upload once the brush has been quiet.
+        FlushFlowmapRefreshes();
 
         // The transform gizmo: press on an axis grabs the drag (before the navigation and the
         // select flow see the press), moving updates the selected nodes' placements, release

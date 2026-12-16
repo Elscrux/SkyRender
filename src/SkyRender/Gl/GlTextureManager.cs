@@ -161,6 +161,30 @@ public class GlTextureManager : IDisposable
         _allTextures.Add(NeutralSkinTexture);
     }
 
+    /// <summary>Uploads raw BGRA32 pixels as a new texture (linear, mipmapped, repeat-wrapped).
+    /// For host-generated images — the water flowmaps. The handle is tracked for cleanup.</summary>
+    public int UploadPixels(byte[] bgra, int width, int height)
+    {
+        int handle = GL.GenTexture();
+        UploadPixelsInto(handle, bgra, width, height);
+        _allTextures.Add(handle);
+        return handle;
+    }
+
+    /// <summary>(Re)uploads raw BGRA32 pixels into an existing texture handle — the debounced
+    /// flowmap refresh paints into the texture the water mesh already samples.</summary>
+    public void UploadPixelsInto(int handle, byte[] bgra, int width, int height)
+    {
+        GL.BindTexture(TextureTarget.Texture2D, handle);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, PixelInternalFormat.Rgba8, width, height, 0,
+            PixelFormat.Bgra, PixelType.UnsignedByte, bgra);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.LinearMipmapLinear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.Repeat);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.Repeat);
+        GL.GenerateMipmap(GenerateMipmapTarget.Texture2D);
+    }
+
     /// <summary>
     /// Loads a DDS texture from a game-relative path. Returns the GL texture handle,
     /// or <see cref="WhiteTexture"/> if the texture can't be loaded.
@@ -168,8 +192,7 @@ public class GlTextureManager : IDisposable
     /// array, so handing the shared buffer directly to GL is safe.
     /// </summary>
     public int LoadTexture(string relativeGamePath)
-    {
-        if (string.IsNullOrWhiteSpace(relativeGamePath))
+    {        if (string.IsNullOrWhiteSpace(relativeGamePath))
             return WhiteTexture;
 
         if (_textureCache.TryGetValue(relativeGamePath, out int cached))

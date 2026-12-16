@@ -93,6 +93,20 @@ public class GlMesh : IDisposable
     public float WaterReflectivity { get; set; }
     /// <summary>Water only: Fresnel F0 (0..1).</summary>
     public float WaterFresnel { get; set; }
+    /// <summary>Water only: GL handle of the flowmap texture (the cell's 64×64 flow, or the
+    /// 1×1 default-flow pixel), sampled in the shader to scroll the wave normal over time.
+    /// 0: the water draws with no flow animation.</summary>
+    public int WaterFlowTexture { get; set; }
+    /// <summary>Water only: world units per repeat of the wave noise texture — the scale the
+    /// mesh's UVs were built with, which the flow offset converts world units into UV.</summary>
+    public float WaterNoiseUvScale { get; set; } = 1024f;
+    /// <summary>Water only: the water type's second and third wave noise layers (the engine
+    /// blends three), on the second and third terrain layer-normal units. 0: the layer is
+    /// absent and the shader blends the first alone.</summary>
+    public int WaterNoiseTexture2 { get; set; }
+    public int WaterNoiseTexture3 { get; set; }
+    public float WaterNoiseUvScale2 { get; set; } = 1024f;
+    public float WaterNoiseUvScale3 { get; set; } = 1024f;
     /// <summary>Water only: the engine's per-pixel depth terms (RENDERING_PIPELINE.md, "Water",
     /// per-pixel depth). The body colour, the refraction weight and the bed's share of the pixel
     /// follow the water depth measured along each pixel's view ray against the renderer's depth

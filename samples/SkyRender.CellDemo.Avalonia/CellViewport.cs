@@ -137,6 +137,12 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
+        // The debounced flowmap refresh paints into the texture the water mesh samples.
+        // The texture manager belongs to whichever install path is live (the single-cell
+        // scene or the streamer), so resolve it at upload time.
+        _viewport.FlowmapUploader = (handle, bgra, w, h) =>
+            (_streamer?.Textures ?? _scene?.Textures)?.UploadPixelsInto(handle, bgra, w, h);
+
         // A landscape edit re-uploads the cell's terrain quadrants (heights and paint
         // weights) and re-places the cell's grass, which grows by height, slope and paint.
         // The record write-back: the cell's LAND override in the patch plugin.
@@ -420,6 +426,7 @@ internal sealed class CellViewport : SkyRenderGlControl
         ToolButton(LandscapeToolKind.Paint, "Paint");
         ToolButton(LandscapeToolKind.Erase, "Erase");
         ToolButton(LandscapeToolKind.VertexPaint, "Color");
+        ToolButton(LandscapeToolKind.WaterFlow, "Flow");
         ImGui.NewLine();
 
         // The paint target: every landscape texture (LTEX) in the load order, narrowed by
@@ -457,6 +464,44 @@ internal sealed class CellViewport : SkyRenderGlControl
         {
             var color = tool.VertexColor;
             if (ImGui.ColorEdit3("Colour", ref color)) tool.VertexColor = color;
+        }
+        if (tool.Kind == LandscapeToolKind.WaterFlow)
+        {
+            int mode = (int)tool.FlowMode;
+            if (ImGui.Combo("Paints", ref mode, ["Direction", "Speed", "Scale"], 3))
+                tool.FlowMode = (WaterFlowBrushMode)mode;
+            if (tool.FlowMode == WaterFlowBrushMode.Direction)
+            {
+                ImGui.TextDisabled("Drag across the water to set the flow direction:");
+                ImGui.TextDisabled("the drag's movement is the direction it flows.");
+            }
+            if (tool.FlowMode == WaterFlowBrushMode.Speed)
+            {
+                float speed = tool.FlowSpeed;
+                if (ImGui.SliderFloat("Speed", ref speed, 0f, 1f, "%.2f")) tool.FlowSpeed = speed;
+            }
+            if (tool.FlowMode == WaterFlowBrushMode.Scale)
+            {
+                float scale = tool.FlowScale;
+                if (ImGui.SliderFloat("Scale", ref scale, 0f, 1f, "%.2f")) tool.FlowScale = scale;
+            }
+            if (ImGui.Button("Export flowmaps"))
+            {
+                int exported = 0;
+                foreach (var w in _viewport.Landscape.WaterEntries)
+                {
+                    if (w.Surface.Flowmap is not { } map || w.Surface.FlowmapMod is not { } mod) continue;
+                    int gx = (int)MathF.Floor((w.Surface.X0 + w.Surface.X1) * 0.5f / 4096f);
+                    int gy = (int)MathF.Floor((w.Surface.Y0 + w.Surface.Y1) * 0.5f / 4096f);
+                    var dir = System.IO.Path.Combine(AppContext.BaseDirectory, "Textures", "Water", mod);
+                    System.IO.Directory.CreateDirectory(dir);
+                    SkyRender.CellCore.FlowmapDds.Write(System.IO.Path.Combine(dir, $"Flow.{gx}.{gy}.dds"), map);
+                    exported++;
+                }
+                _session.Log.LogMessage($"Exported {exported} flowmap(s) to {AppContext.BaseDirectory}\\Textures\\Water");
+            }
+            ImGui.SameLine();
+            ImGui.TextDisabled("(next to the demo exe)");
         }
 
         ImGui.Separator();

@@ -29,6 +29,20 @@ public enum LandscapeToolKind
     /// <summary>Blends each vertex's colour towards the tool's colour: tints the terrain
     /// without touching its texture layers (the record's VCLR vertex colours).</summary>
     VertexPaint,
+    /// <summary>Paints the water flowmap under the brush: the flow's direction, speed or
+    /// scale, which the water shader animates the wave normal along.</summary>
+    WaterFlow,
+}
+
+/// <summary>What the water flow brush paints.</summary>
+public enum WaterFlowBrushMode
+{
+    /// <summary>The flow's direction (a compass angle; blending wraps 0/360° correctly).</summary>
+    Direction,
+    /// <summary>The flow's speed, 0..1.</summary>
+    Speed,
+    /// <summary>The flow's scale, 0..1.</summary>
+    Scale,
 }
 
 /// <summary>The landscape tool's live settings and cursor state. A host UI (the demo's
@@ -56,6 +70,15 @@ public sealed class LandscapeToolState
     /// <summary>The colour <see cref="LandscapeToolKind.VertexPaint"/> blends towards,
     /// 0..1 per channel. Only read by the vertex-colour brush.</summary>
     public System.Numerics.Vector3 VertexColor { get; set; } = new(1f, 1f, 1f);
+
+    /// <summary>What the <see cref="LandscapeToolKind.WaterFlow"/> brush paints.</summary>
+    public WaterFlowBrushMode FlowMode { get; set; } = WaterFlowBrushMode.Direction;
+
+    /// <summary>The flow speed the brush paints, 0..1. Only read by the flow brush's Speed mode.</summary>
+    public float FlowSpeed { get; set; } = 1f;
+
+    /// <summary>The flow scale the brush paints, 0..1. Only read by the flow brush's Scale mode.</summary>
+    public float FlowScale { get; set; } = 1f;
 
     /// <summary>Where the brush sits on the terrain (Z-up world units), or null when the
     /// pointer is off the terrain or no tool is engaged. Updated every frame.</summary>
@@ -348,6 +371,76 @@ public static class LandscapeBrush
         return colors;
     }
 
+    /// <summary>Applies one flow-brush step: paints a circular dab into every water
+    /// surface's flowmap the brush circle touches. A flowmap pixel is a 64th of a cell
+    /// (64 world units). <paramref name="before"/> captures each touched surface's flowmap
+    /// the first time the brush runs over it — pass the stroke's snapshot dictionary.
+    /// Returns the surfaces whose flowmap changed this call.</summary>
+    public static HashSet<WaterSurface> ApplyFlow(LandscapeRegistry registry, System.Numerics.Vector2 centre,
+        float radius, float strength, WaterFlowBrushMode mode, float directionDegrees, float speed, float scale,
+        Dictionary<WaterSurface, WaterFlowmap>? before = null)
+    {
+        var touched = new HashSet<WaterSurface>();
+        if (radius <= 0f || strength <= 0f) return touched;
+        foreach (var entry in registry.WaterUnder(centre, radius))
+        {
+            var surface = entry.Surface;
+            var map = surface.Flowmap ??= WaterFlowmap.Blank();
+            before?.TryAdd(surface, map.Clone());
+            float px = (centre.X - surface.X0) / TerrainCell.CellSize * WaterFlowmap.Size;
+            float py = (centre.Y - surface.Y0) / TerrainCell.CellSize * WaterFlowmap.Size;
+            float pr = radius / TerrainCell.CellSize * WaterFlowmap.Size;
+            PaintFlowDab(map, px, py, pr, strength, mode, directionDegrees, speed, scale);
+            touched.Add(surface);
+        }
+        return touched;
+    }
+
+    /// <summary>One flow dab: blends the pixels under the circle towards the brush's target
+    /// with a smoothstep falloff. Direction blends the underlying vectors, which handles the
+    /// 0/360° wrap-around correctly.</summary>
+    private static void PaintFlowDab(WaterFlowmap map, float x, float y, float radius, float strength,
+        WaterFlowBrushMode mode, float directionDegrees, float speed, float scale)
+    {
+        radius = MathF.Max(0.5f, radius);
+        int minX = Math.Max(0, (int)MathF.Floor(x - radius));
+        int maxX = Math.Min(WaterFlowmap.Size - 1, (int)MathF.Ceiling(x + radius));
+        int minY = Math.Max(0, (int)MathF.Floor(y - radius));
+        int maxY = Math.Min(WaterFlowmap.Size - 1, (int)MathF.Ceiling(y + radius));
+        var target = WaterFlowmap.DirectionFromAngleDegrees(directionDegrees);
+
+        for (int py = minY; py <= maxY; py++)
+            for (int px = minX; px <= maxX; px++)
+            {
+                float dx = px + 0.5f - x, dy = py + 0.5f - y;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                if (d > radius) continue;
+                float t = 1f - d / radius;
+                float blend = strength * (t * t * (3f - 2f * t));
+                if (blend <= 0f) continue;
+
+                int i = WaterFlowmap.Index(px, py);
+                switch (mode)
+                {
+                    case WaterFlowBrushMode.Direction:
+                    {
+                        var c = map.Direction[i];
+                        float nx = c.X + (target.X - c.X) * blend;
+                        float ny = c.Y + (target.Y - c.Y) * blend;
+                        float len = MathF.Sqrt(nx * nx + ny * ny);
+                        if (len >= 1e-4f) map.Direction[i] = new System.Numerics.Vector2(nx / len, ny / len);
+                        break;
+                    }
+                    case WaterFlowBrushMode.Speed:
+                        map.Speed[i] = float.Lerp(map.Speed[i], speed, blend);
+                        break;
+                    case WaterFlowBrushMode.Scale:
+                        map.Scale[i] = float.Lerp(map.Scale[i], scale, blend);
+                        break;
+                }
+            }
+    }
+
     /// <summary>Paints one world vertex into every cell and quadrant that shares it: the
     /// vertex's own cell's quadrant, plus the border neighbours' matching quadrants (a
     /// cell edge vertex is painted in both cells' LAND data, or the seam shows). A
@@ -518,5 +611,42 @@ public sealed class LandscapeEdit : IViewportEdit
             if (!string.Equals(quad.Layers[i].Texture.DiffusePath, built[i].Texture.DiffusePath, StringComparison.OrdinalIgnoreCase))
                 return false;
         return true;
+    }
+}
+
+/// <summary>A finished flow stroke: every touched water surface's flowmap before and after.
+/// Undo and redo write the snapshot back and schedule the debounced texture refresh, so the
+/// water animates the restored flow like any other edit.</summary>
+public sealed class WaterFlowEdit : IViewportEdit
+{
+    private sealed class Entry
+    {
+        public required WaterSurface Surface;
+        public required GlMesh Mesh;
+        public required WaterFlowmap Before;
+        public required WaterFlowmap After;
+    }
+
+    private readonly List<Entry> _entries;
+
+    public WaterFlowEdit(List<(WaterSurface Surface, GlMesh Mesh, WaterFlowmap Before, WaterFlowmap After)> entries) =>
+        _entries = entries.Select(e => new Entry { Surface = e.Surface, Mesh = e.Mesh, Before = e.Before, After = e.After }).ToList();
+
+    public string Label => _entries.Count == 1 ? "Paint water flow" : $"Paint water flow ({_entries.Count} cells)";
+
+    public void Undo(ViewportSession session)
+    {
+        foreach (var e in _entries) Restore(session, e, e.Before);
+    }
+
+    public void Redo(ViewportSession session)
+    {
+        foreach (var e in _entries) Restore(session, e, e.After);
+    }
+
+    private static void Restore(ViewportSession session, Entry e, WaterFlowmap map)
+    {
+        e.Surface.Flowmap = map.Clone();
+        session.ScheduleFlowmapRefresh(e.Surface, e.Mesh);
     }
 }

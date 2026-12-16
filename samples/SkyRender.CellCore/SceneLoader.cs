@@ -57,6 +57,7 @@ internal sealed class SceneLoader
             WeatherOverride = StartupOptions.Current.Weather,
             GameHour = StartupOptions.Current.Hour,
             BuildSky = StartupOptions.Current.Sky,
+            FlowmapLoader = assets.GetOrLoadDdsPixels,
         };
         // The landscape write-back: the walk tracks which cell record each terrain grid
         // came from; the demo's viewport feeds edits in and the window exports on close.

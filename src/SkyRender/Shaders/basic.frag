@@ -36,6 +36,20 @@ uniform vec3 u_waterSun;   // (sun specular power, sun specular magnitude, depth
 // Shared with basic.vert: the water type's Fresnel F0 and noise falloff, for LOD water's per-pixel terms.
 uniform float u_waterFresnel;
 uniform float u_waterNoiseFalloff;
+// Water flow (GlMesh.WaterFlowTexture, on the first terrain layer-normal unit): the cell's 64x64
+// flowmap - green/red the flow direction's two components, alpha the speed - sampled at the
+// pixel's cell-local position. The wave normal's UV drifts along the flow over time, so the
+// surface moves the way the flowmap says. u_waterNoiseUvScale is the world units per repeat the
+// mesh's UVs were built with (the flow offset converts world units into UV with it). The water
+// type's second and third noise layers ride the next two units (u_waterHasNoise2/3), each at its
+// own world scale - the engine blends three wave normal maps.
+uniform bool u_waterHasFlow;
+uniform float u_time;
+uniform float u_waterNoiseUvScale;
+uniform bool u_waterHasNoise2;
+uniform bool u_waterHasNoise3;
+uniform float u_waterNoiseUvScale2;
+uniform float u_waterNoiseUvScale3;
 // Sky gradient (GlRenderer.SkyGradient, SkyGradient.cs): water that reflects the sky reflects the
 // gradient's colour at the elevation of the reflected view ray, per pixel. Keys: rgb = colour,
 // w = elevation in degrees, sorted ascending; u_skyKeyCount 0 = off (the per-vertex reflection colour).
@@ -291,6 +305,47 @@ vec3 terrainLayerNormal(sampler2D s, int i) {
 float terrainChainWeight(sampler2D layer, float weight) {
     float w = (u_terrainBlendMode == 0) ? weight * texture(layer, TexCoords).a : weight;
     return clamp(w, 0.0, 1.0);
+}
+
+// Water waves: the engine blends three wave normal maps, each at its own world scale, and
+// (with a flowmap) drifts each layer's UV along the per-pixel flow in two half-cycle phases
+// (the flow-mapping technique): one sample is always near the start of its drift, so the
+// pattern never stretches past a fraction of a repeat and never jumps when a phase wraps.
+// Returns the tangent-space normal, decoded and normalized (no G flip yet).
+vec3 waterWaveNormal() {
+    vec3 blended = vec3(0.0, 0.0, 1.0);
+    vec2 drift0 = vec2(0.0), drift1 = vec2(0.0);
+    float w = 0.0;
+    if (u_waterHasFlow) {
+        // The flow at this pixel: the flowmap is per cell (64x64 over a 4096-unit cell);
+        // its row 0 is the north edge while v = 0 reads the image's top, so flip Y. The
+        // direction bytes reconstruct the vector by scaling with their largest component
+        // (the file's convention, which makes the 0/360 degree wrap-around blendable).
+        vec2 flowUv = fract(TexCoords * (u_waterNoiseUvScale / 4096.0));
+        flowUv.y = 1.0 - flowUv.y;
+        vec4 f = texture(texture_layer_normal0, flowUv);
+        vec2 ab = f.rg * 2.0 - 1.0;
+        vec2 flow = ab * max(abs(ab.x), abs(ab.y));   // (east, north) in world X/Y
+        float cycle = u_time * 0.25 * f.a;            // a drift cycle every 4 s at full speed
+        float phase0 = fract(cycle);
+        float phase1 = fract(cycle + 0.5);
+        w = abs(2.0 * phase0 - 1.0);
+        drift0 = flow * phase0 * 0.25;   // a quarter repeat of drift per cycle, at most
+        drift1 = flow * phase1 * 0.25;
+    }
+    blended += mix(texture(texture_normal, TexCoords + drift0).rgb,
+                   texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
+    if (u_waterHasNoise2) {
+        vec2 uv2 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale2);
+        blended += mix(texture(texture_layer_normal1, uv2 + drift0).rgb,
+                       texture(texture_layer_normal1, uv2 + drift1).rgb, w) * 2.0 - 1.0;
+    }
+    if (u_waterHasNoise3) {
+        vec2 uv3 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale3);
+        blended += mix(texture(texture_layer_normal2, uv3 + drift0).rgb,
+                       texture(texture_layer_normal2, uv3 + drift1).rgb, w) * 2.0 - 1.0;
+    }
+    return normalize(blended);
 }
 
 // The terrain's blended normal-map sample (0..1 encoded), weighted exactly like its albedo:
@@ -1109,8 +1164,12 @@ void main()
             normal_viewSpace = normalize(v_modelToViewNormalMatrix * normal_modelSpace);
         }
         else if (tbnIsValid) {
-            vec3 normal_tangentSpace = (u_isTerrain ? terrainNormalSample()
-                                                    : texture(texture_normal, TexCoords).rgb) * 2.0 - 1.0;
+            // Terrain samples its blended layer normals; water its three blended wave layers
+            // (already decoded and normalized by waterWaveNormal); everything else the
+            // ordinary tangent-space normal map.
+            vec3 normal_tangentSpace = u_isTerrain ? terrainNormalSample() * 2.0 - 1.0
+                                     : u_isWater ? waterWaveNormal()
+                                     : texture(texture_normal, TexCoords).rgb * 2.0 - 1.0;
             normal_tangentSpace.g *= -1.0;
             normal_viewSpace = normalize(v_tangentToViewMatrix * normal_tangentSpace);
         }

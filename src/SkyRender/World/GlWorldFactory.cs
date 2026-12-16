@@ -204,10 +204,12 @@ public static class GlWorldFactory
     /// <summary>
     /// Builds a water surface mesh. Depth for the shallow-to-deep colour comes from
     /// <paramref name="ground"/> (null: everywhere deep). The noise texture, when it resolves, is
-    /// the wave normal map. Opaque unless the material's shore alpha is below 1.
+    /// the wave normal map. <paramref name="flowTexture"/> (the cell's flowmap, or the default
+    /// flow pixel) scrolls that normal over time; 0 draws with no flow animation.
+    /// Opaque unless the material's shore alpha is below 1.
     /// </summary>
     public static GlMesh CreateWater(WaterSurface surface, TerrainHeightField? ground, Func<string, int?> loadTexture,
-        int whiteTexture, out int submergedVertexCount)
+        int whiteTexture, out int submergedVertexCount, int? flowTexture = null)
     {
         var data = WorldMeshBuilder.BuildWater(surface, ground);
         submergedVertexCount = data.SubmergedVertexCount;
@@ -215,13 +217,22 @@ public static class GlWorldFactory
         var mesh = new GlMesh();
         UploadWater(mesh, data);
         int? noise = m.NoiseTexturePath is { Length: > 0 } path ? loadTexture(path) : null;
-        ApplyWaterMaterial(mesh, m, whiteTexture, noise);
+        int? noise2 = m.NoiseLayerTwoTexturePath is { Length: > 0 } p2 ? loadTexture(p2) : null;
+        int? noise3 = m.NoiseLayerThreeTexturePath is { Length: > 0 } p3 ? loadTexture(p3) : null;
+        ApplyWaterMaterial(mesh, m, whiteTexture, noise, noise2, noise3);
+        mesh.WaterFlowTexture = flowTexture ?? 0;
         return mesh;
     }
 
-    /// <inheritdoc cref="CreateWater(WaterSurface, TerrainHeightField?, Func{string, int?}, int, out int)"/>
+    /// <inheritdoc cref="CreateWater(WaterSurface, TerrainHeightField?, Func{string, int?}, int, out int, int?)"/>
     public static GlMesh CreateWater(WaterSurface surface, TerrainHeightField? ground, GlTextureManager textures)
-        => CreateWater(surface, ground, LoaderFor(textures), textures.WhiteTexture, out _);
+    {
+        // The flow texture: the cell's flowmap, or the default-flow pixel for a cell with
+        // none — one shader path for both, and the brush always has a texture to paint into.
+        var flowmap = surface.Flowmap ?? WaterFlowmap.Blank();
+        int flow = textures.UploadPixels(flowmap.Encode(), WaterFlowmap.Size, WaterFlowmap.Size);
+        return CreateWater(surface, ground, LoaderFor(textures), textures.WhiteTexture, out _, flow);
+    }
 
     // ---- Building blocks, for hosts that keep their own mesh cache ----
 
@@ -272,12 +283,19 @@ public static class GlWorldFactory
         mesh.CpuIndices = data.Indices;
     }
 
-    /// <summary>Sets the water material. <paramref name="noiseTexture"/> (the wave normal map) may be null.</summary>
-    public static void ApplyWaterMaterial(GlMesh mesh, WaterMaterial material, int whiteTexture, int? noiseTexture)
+    /// <summary>Sets the water material. <paramref name="noiseTexture"/> (the wave normal map)
+    /// may be null; <paramref name="noiseTexture2"/>/<paramref name="noiseTexture3"/> are the
+    /// water type's second and third noise layers (the engine blends three).</summary>
+    public static void ApplyWaterMaterial(GlMesh mesh, WaterMaterial material, int whiteTexture, int? noiseTexture,
+        int? noiseTexture2 = null, int? noiseTexture3 = null)
     {
         mesh.DiffuseTexture = whiteTexture;   // water types have no diffuse; colour is the record's
         mesh.NormalTexture = noiseTexture ?? 0;
         mesh.HasNormalMap = noiseTexture is not null;
+        mesh.WaterNoiseTexture2 = noiseTexture2 ?? 0;
+        mesh.WaterNoiseTexture3 = noiseTexture3 ?? 0;
+        mesh.WaterNoiseUvScale2 = material.NoiseLayerTwoUvScale > 1e-3f ? material.NoiseLayerTwoUvScale : 1024f;
+        mesh.WaterNoiseUvScale3 = material.NoiseLayerThreeUvScale > 1e-3f ? material.NoiseLayerThreeUvScale : 1024f;
         mesh.HasVertexColors = true;
         bool opaque = material.ShoreAlpha >= 0.999f && material.DepthFog is null;
         mesh.HasAlphaBlend = !opaque;
@@ -288,6 +306,7 @@ public static class GlWorldFactory
         mesh.MaterialGlossiness = 80f;
         mesh.MaterialSpecularStrength = 0.5f;
         mesh.IsWater = true;
+        mesh.WaterNoiseUvScale = material.NoiseUvScale > 1e-3f ? material.NoiseUvScale : 1024f;
         mesh.WaterReflectionColor = material.ReflectionColor;
         mesh.WaterReflectivity = material.Reflectivity;
         mesh.WaterFresnel = material.Fresnel;

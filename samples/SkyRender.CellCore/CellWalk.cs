@@ -72,6 +72,10 @@ internal sealed class CellWalk
         _log = log;
     }
 
+    /// <summary>Decodes a game-relative DDS to BGRA32 pixels for the water flowmaps, or null
+    /// when it doesn't resolve. The host wires this to its asset cache.</summary>
+    public Func<string, DdsPixels?>? FlowmapLoader { get; set; }
+
     /// <summary>One placed reference's values as its winning copy states them. The trigger
     /// fields carry the reference's primitive (XPRM) when it has one: the trigger box's half
     /// extents and the CK display colour.</summary>
@@ -503,8 +507,33 @@ internal sealed class CellWalk
         scene.Water.Add(new WaterSurface(z, x0, y0, x0 + TerrainCell.CellSize, y0 + TerrainCell.CellSize, material)
         {
             Label = $"water ({g.X}, {g.Y})",
+            Flowmap = LoadFlowmap(world, g),
+            FlowmapMod = world.FormKey.ModKey.FileName.String,
         });
         scene.WaterHeights[g] = z;
+    }
+
+    /// <summary>The cell's water flowmap, read from
+    /// <c>Textures\Water\&lt;worldspace mod&gt;\Flow.{x}.{y}.dds</c> (the Creation Kit 2's
+    /// convention) through the host's loader. A cell with no file, an unreadable one or a
+    /// wrong-sized one gets the blank template flow, so the water still animates and the
+    /// flow brush has something to paint on.</summary>
+    private WaterFlowmap? LoadFlowmap(IWorldspaceGetter? world, (int X, int Y) g)
+    {
+        if (FlowmapLoader is null || world is null) return null;
+        try
+        {
+            var path = $"Textures\\Water\\{world.FormKey.ModKey.FileName.String}\\Flow.{g.X}.{g.Y}.dds";
+            if (FlowmapLoader(path) is not { } pixels || pixels.Width != WaterFlowmap.Size
+                || pixels.Height != WaterFlowmap.Size || pixels.Data.Length != WaterFlowmap.PixelCount * 4)
+                return WaterFlowmap.Blank();
+            return WaterFlowmap.Decode(pixels.Data);
+        }
+        catch (Exception ex)
+        {
+            _log.LogMessage($"Flowmap of cell ({g.X}, {g.Y}) could not be read: {ex.Message}");
+            return WaterFlowmap.Blank();
+        }
     }
 
     /// <summary>
@@ -529,6 +558,10 @@ internal sealed class CellWalk
         {
             NoiseTexturePath = TexturePath(w.NoiseLayerOneTexture?.GivenPath),
             NoiseUvScale = w.NoiseLayerOneUvScale,
+            NoiseLayerTwoTexturePath = TexturePath(w.NoiseLayerTwoTexture?.GivenPath),
+            NoiseLayerTwoUvScale = w.NoiseLayerTwoUvScale,
+            NoiseLayerThreeTexturePath = TexturePath(w.NoiseLayerThreeTexture?.GivenPath),
+            NoiseLayerThreeUvScale = w.NoiseLayerThreeUvScale,
             ReflectsSky = true,
             NoiseFalloff = w.NoiseFalloff,
             DepthFog = w.FogAboveWaterDistanceFarPlane > 0f

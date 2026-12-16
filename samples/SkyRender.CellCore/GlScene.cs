@@ -192,6 +192,8 @@ internal sealed class GlScene : IDisposable
             _water.Add(water);
             if (AddNode(NodeKind.Water, "water", 0x90000u + waterIndex++) is { } waterNode)
                 waterNode.AddShape(water, null);
+            // The flow brush paints the surface's flowmap through the session's registry.
+            _landscape?.RegisterWater(surface, water);
             MeshCount++;
             yield return "water";
         }

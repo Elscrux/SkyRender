@@ -72,6 +72,10 @@ internal sealed class CellStreamer : IDisposable
 
     /// <summary>Cells within this grid radius of the camera's cell are loaded.</summary>
     public int Radius => _radius;
+
+    /// <summary>The streamer's own texture manager: every texture stays resident across
+    /// unload/reload. The host's flowmap refresh uploads through it.</summary>
+    public GlTextureManager Textures => _textures;
     public bool CameraAreaInstalled
     {
         get { lock (_lock) return _scenes.Any(pair => pair.Value.Installed && Within(pair.Key, _radius)); }
