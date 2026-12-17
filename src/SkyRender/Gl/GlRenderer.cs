@@ -4707,6 +4707,13 @@ public class GlRenderer : IDisposable
             shader.SetFloat("u_waterFresnel", mesh.WaterFresnel);
             shader.SetFloat("u_waterReflectivity", mesh.WaterReflectivity);
             shader.SetFloat("u_waterNoiseFalloff", mesh.WaterNoiseFalloff);
+            // The water type's wave normal model (Water.hlsl): per-layer amplitudes, the
+            // reflection normal damping and the depth-normals fade.
+            shader.SetFloat("u_waterNoiseAmp1", mesh.WaterNoiseAmplitude1);
+            shader.SetFloat("u_waterNoiseAmp2", mesh.WaterNoiseAmplitude2);
+            shader.SetFloat("u_waterNoiseAmp3", mesh.WaterNoiseAmplitude3);
+            shader.SetFloat("u_waterReflectionMagnitude", mesh.WaterReflectionMagnitude);
+            shader.SetFloat("u_waterDepthNormals", mesh.WaterDepthNormals);
             // Water flow: the flowmap rides the first terrain layer-normal unit and the water
             // type's second/third noise layers the next two (no water mesh is terrain,
             // projected or LOD-noise, so nothing else samples them on this draw). The shader

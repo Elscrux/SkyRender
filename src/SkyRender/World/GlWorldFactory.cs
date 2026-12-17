@@ -296,6 +296,11 @@ public static class GlWorldFactory
         mesh.WaterNoiseTexture3 = noiseTexture3 ?? 0;
         mesh.WaterNoiseUvScale2 = material.NoiseLayerTwoUvScale > 1e-3f ? material.NoiseLayerTwoUvScale : 1024f;
         mesh.WaterNoiseUvScale3 = material.NoiseLayerThreeUvScale > 1e-3f ? material.NoiseLayerThreeUvScale : 1024f;
+        mesh.WaterNoiseAmplitude1 = material.NoiseLayerOneAmplitude;
+        mesh.WaterNoiseAmplitude2 = material.NoiseLayerTwoAmplitude;
+        mesh.WaterNoiseAmplitude3 = material.NoiseLayerThreeAmplitude;
+        mesh.WaterReflectionMagnitude = material.ReflectionMagnitude;
+        mesh.WaterDepthNormals = material.DepthNormals;
         mesh.HasVertexColors = true;
         bool opaque = material.ShoreAlpha >= 0.999f && material.DepthFog is null;
         mesh.HasAlphaBlend = !opaque;

@@ -107,6 +107,17 @@ public class GlMesh : IDisposable
     public int WaterNoiseTexture3 { get; set; }
     public float WaterNoiseUvScale2 { get; set; } = 1024f;
     public float WaterNoiseUvScale3 { get; set; } = 1024f;
+    /// <summary>Water only: the water type's per-layer wave amplitudes (the engine blends the
+    /// three layers as normalize(up + a1*n1 + a2*n2 + a3*n3)).</summary>
+    public float WaterNoiseAmplitude1 { get; set; }
+    public float WaterNoiseAmplitude2 { get; set; }
+    public float WaterNoiseAmplitude3 { get; set; }
+    /// <summary>Water only: the water type's reflection magnitude — how much of the wave normal
+    /// tilts the reflected ray (the engine damps the normal by this before reflecting).</summary>
+    public float WaterReflectionMagnitude { get; set; } = 1f;
+    /// <summary>Water only: the water type's depth-normals factor — how much the wave normals
+    /// fade toward flat in shallow water.</summary>
+    public float WaterDepthNormals { get; set; }
     /// <summary>Water only: the engine's per-pixel depth terms (RENDERING_PIPELINE.md, "Water",
     /// per-pixel depth). The body colour, the refraction weight and the bed's share of the pixel
     /// follow the water depth measured along each pixel's view ray against the renderer's depth

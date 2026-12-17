@@ -51,6 +51,15 @@ uniform bool u_waterHasNoise2;
 uniform bool u_waterHasNoise3;
 uniform float u_waterNoiseUvScale2;
 uniform float u_waterNoiseUvScale3;
+// The water type's wave normal model (Water.hlsl): each noise layer's amplitude (the engine
+// blends normalize(up + a1*n1 + a2*n2 + a3*n3)), the reflection magnitude (how much of the wave
+// normal tilts the reflected ray - the engine damps the normal by it before reflecting) and the
+// depth-normals factor (how much the waves fade toward flat in shallow water).
+uniform float u_waterNoiseAmp1;
+uniform float u_waterNoiseAmp2;
+uniform float u_waterNoiseAmp3;
+uniform float u_waterReflectionMagnitude;
+uniform float u_waterDepthNormals;
 // Sky gradient (GlRenderer.SkyGradient, SkyGradient.cs): water that reflects the sky reflects the
 // gradient's colour at the elevation of the reflected view ray, per pixel. Keys: rgb = colour,
 // w = elevation in degrees, sorted ascending; u_skyKeyCount 0 = off (the per-vertex reflection colour).
@@ -317,7 +326,7 @@ vec3 waterWaveNormal() {
     vec3 waves = vec3(0.0);
     vec2 drift0 = vec2(0.0), drift1 = vec2(0.0);
     float w = 0.0;
-    float amp = 1.0;
+    float scale = 1.0;
     if (u_waterHasFlow) {
         // The flow at this pixel: the flowmap is per cell (64x64 over a 4096-unit cell);
         // its row 0 is the north edge while v = 0 reads the image's top, so flip Y. The
@@ -338,24 +347,38 @@ vec3 waterWaveNormal() {
         drift1 = -flow * phase1 * 0.25;
         // The flowmap's scale channel: the wave amplitude at this pixel. The 0.5 base keeps
         // small scales visible (a painted scale of 0 still leaves gentle waves); 1 is full.
-        amp = 0.5 + f.b;
+        scale = 0.5 + f.b;
     }
+    // The engine's blend (Water.hlsl GetWaterNormal): normalize(up + a1*n1 + a2*n2 + a3*n3),
+    // each layer at its own amplitude from the water type (normalsAmplitude). The flowmap's
+    // scale channel multiplies the whole wave strength.
     vec3 n1 = mix(texture(texture_normal, TexCoords + drift0).rgb,
                   texture(texture_normal, TexCoords + drift1).rgb, w) * 2.0 - 1.0;
-    waves += vec3(n1.xy * amp, n1.z);
+    waves += vec3(n1.xy * u_waterNoiseAmp1 * scale, n1.z);
     if (u_waterHasNoise2) {
         vec2 uv2 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale2);
         vec3 n2 = mix(texture(texture_layer_normal1, uv2 + drift0).rgb,
                       texture(texture_layer_normal1, uv2 + drift1).rgb, w) * 2.0 - 1.0;
-        waves += vec3(n2.xy * amp, n2.z);
+        waves += vec3(n2.xy * u_waterNoiseAmp2 * scale, n2.z);
     }
     if (u_waterHasNoise3) {
         vec2 uv3 = TexCoords * (u_waterNoiseUvScale / u_waterNoiseUvScale3);
         vec3 n3 = mix(texture(texture_layer_normal2, uv3 + drift0).rgb,
                       texture(texture_layer_normal2, uv3 + drift1).rgb, w) * 2.0 - 1.0;
-        waves += vec3(n3.xy * amp, n3.z);
+        waves += vec3(n3.xy * u_waterNoiseAmp3 * scale, n3.z);
     }
     return normalize(vec3(0.0, 0.0, 1.0) + waves);
+}
+
+// The wave normal faded toward flat in shallow water (Water.hlsl normalsDepthFactor):
+// depthControl.z = DepthNormals * (depthFactor - 1) + 1, where depthFactor is the water depth
+// over the fog far distance. DepthNormals 0 keeps the full wave normal everywhere.
+vec3 waterNormalFaded(float depth) {
+    vec3 n = waterWaveNormal();
+    if (!u_waterSceneDepth || u_waterDepthNormals <= 0.0) return n;
+    float depthFactor = u_waterFog.y > 0.0 ? clamp(depth / u_waterFog.y, 0.0, 1.0) : 1.0;
+    float normalsDepthFactor = 1.0 - u_waterDepthNormals * (1.0 - depthFactor);
+    return normalize(mix(vec3(0.0, 0.0, 1.0), n, normalsDepthFactor));
 }
 
 // The terrain's blended normal-map sample (0..1 encoded), weighted exactly like its albedo:
@@ -1178,7 +1201,7 @@ void main()
             // (already decoded and normalized by waterWaveNormal); everything else the
             // ordinary tangent-space normal map.
             vec3 normal_tangentSpace = u_isTerrain ? terrainNormalSample() * 2.0 - 1.0
-                                     : u_isWater ? waterWaveNormal()
+                                     : u_isWater ? waterNormalFaded(waterDepth)
                                      : texture(texture_normal, TexCoords).rgb * 2.0 - 1.0;
             normal_tangentSpace.g *= -1.0;
             normal_viewSpace = normalize(v_tangentToViewMatrix * normal_tangentSpace);
@@ -1630,11 +1653,14 @@ void main()
     vec3 waterReflected = v_waterReflection.rgb;
     if (u_isWater && u_skyKeyCount > 0) {
         // The sky the water reflects: the gradient at the elevation of the ray reflected off
-        // the WAVE normal, not the flat surface. The flat-mirror version made the reflection
-        // one constant colour per pixel, so from the side (where the Fresnel makes the
-        // reflection dominate) the water was a featureless sheet; with the wave normal the
-        // waves show in the reflection at every angle and distance.
-        vec3 reflected = reflect(normalize(v_viewSpacePos), normal_viewSpace);
+        // the wave normal, damped by the water type's reflection magnitude (Water.hlsl:
+        // reflect(view, WaterParams.y * normal + (0, 0, 1 - WaterParams.y))). The full wave
+        // normal swung the reflected ray across the steep part of the sky gradient, which read
+        // as marbled contour bands from the side; the damped normal gives the gentle wave
+        // distortion the engine shows.
+        vec3 reflNormal = u_waterReflectionMagnitude * normal_viewSpace
+                        + vec3(0.0, 0.0, 1.0 - u_waterReflectionMagnitude);
+        vec3 reflected = reflect(normalize(v_viewSpacePos), normalize(reflNormal));
         float s = clamp(dot(reflected, normalize(u_skyUpView)), -1.0, 1.0);
         waterReflected = skyGradientAt(degrees(asin(s)));
     }
@@ -1657,11 +1683,11 @@ void main()
         }
         // Fresnel per pixel (Community Shaders computes NdotV per pixel, not per vertex), but
         // with a softened normal: the full wave normal swings the Fresnel between its floor and
-        // 1 from pixel to pixel, which reads as harsh speckle from the side. Blending the flat
-        // normal with the wave one keeps a visible wave-driven variation without the speckle.
-        // The reflection ray above keeps the full wave normal, so the streaks stay sharp.
+        // 1 from pixel to pixel, which reads as harsh speckle and marbled contour bands from the
+        // side. Blending the flat normal with the wave one keeps a visible wave-driven variation
+        // without the bands. The reflection ray above uses the record's damped normal.
         vec3 flatNormal = normalize(u_skyUpView);
-        vec3 fresnelNormal = normalize(mix(flatNormal, normal_viewSpace, 0.3));
+        vec3 fresnelNormal = normalize(mix(flatNormal, normal_viewSpace, 0.1));
         float cosI = clamp(dot(-normalize(v_viewSpacePos), fresnelNormal), 0.0, 1.0);
         float f0 = clamp(u_waterFresnel, 0.0, 1.0);
         float fres = f0 + (1.0 - f0) * pow(1.0 - cosI, 5.0);

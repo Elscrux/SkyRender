@@ -48,6 +48,25 @@ public sealed record WaterMaterial(
     public float NoiseLayerTwoUvScale { get; init; } = 1024f;
     public float NoiseLayerThreeUvScale { get; init; } = 1024f;
 
+    /// <summary>The water type's per-layer wave amplitudes (NoiseLayerOne/Two/ThreeAmplitudeScale):
+    /// how strongly each noise layer tilts the wave normal. The engine blends the three layers as
+    /// normalize(up + a1*n1 + a2*n2 + a3*n3) (Water.hlsl normalsAmplitude). 0 (the default) leaves
+    /// the layer out of the normal.</summary>
+    public float NoiseLayerOneAmplitude { get; init; }
+    public float NoiseLayerTwoAmplitude { get; init; }
+    public float NoiseLayerThreeAmplitude { get; init; }
+
+    /// <summary>The water type's reflection magnitude (WaterReflectionMagnitude): how much of the
+    /// wave normal tilts the reflected ray. The engine damps the normal by this before reflecting
+    /// (Water.hlsl: reflect(view, WaterParams.y * normal + (0, 0, 1 - WaterParams.y))), so the sky
+    /// reflection shows gentle wave distortion instead of the full normal's swing.</summary>
+    public float ReflectionMagnitude { get; init; } = 1f;
+
+    /// <summary>The water type's depth-normals factor (DepthNormals): how much the wave normals
+    /// fade toward flat in shallow water (Water.hlsl normalsDepthFactor). 0 (the default) keeps
+    /// the full wave normal everywhere.</summary>
+    public float DepthNormals { get; init; }
+
     /// <summary>Depth (world units) over which shallow fades to deep and the surface closes up to
     /// opaque. 192 is about wading depth.</summary>
     public float ShallowBand { get; init; } = 192f;

@@ -562,6 +562,11 @@ internal sealed class CellWalk
             NoiseLayerTwoUvScale = w.NoiseLayerTwoUvScale,
             NoiseLayerThreeTexturePath = TexturePath(w.NoiseLayerThreeTexture?.GivenPath),
             NoiseLayerThreeUvScale = w.NoiseLayerThreeUvScale,
+            NoiseLayerOneAmplitude = w.NoiseLayerOneAmplitudeScale,
+            NoiseLayerTwoAmplitude = w.NoiseLayerTwoAmplitudeScale,
+            NoiseLayerThreeAmplitude = w.NoiseLayerThreeAmplitudeScale,
+            ReflectionMagnitude = w.WaterReflectionMagnitude,
+            DepthNormals = w.DepthNormals,
             ReflectsSky = true,
             NoiseFalloff = w.NoiseFalloff,
             DepthFog = w.FogAboveWaterDistanceFarPlane > 0f
