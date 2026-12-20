@@ -7,17 +7,29 @@
         Width="1280" Height="760"
         Background="#101018">
     <Grid RowDefinitions="Auto,*">
-        <!-- The landscape brush picker as an Avalonia toolbar: the brush combo (one
-             icon+label entry per brush, with the water flowmap section split into Flow
-             direction, Flow speed and Flow scale) followed by the active brush's settings
-             — radius, strength, the searchable texture picker for Paint, the colour picker
-             for Colour and the speed/scale sliders for the flow brushes — bound to
-             LandscapeToolbarViewModel (the panel's DataContext in code-behind). The
-             in-viewport ImGui window stays and mirrors the same live LandscapeTool
-             settings. -->
+        <!-- The editing toolbar: on the right the object grid snap (enable + step, the one
+             step shared by all three axes), and across the rest the landscape brush picker
+             — the brush combo (one icon+label entry per brush, with the water flowmap
+             section split into Flow direction, Flow speed and Flow scale) followed by the
+             active brush's settings: radius, strength, the Flatten brush's height, the
+             searchable texture picker for Paint, the colour picker for Colour, the
+             speed/scale sliders and flowmap export for the flow brushes. The brush part is
+             bound to LandscapeToolbarViewModel (the panel's DataContext in code-behind);
+             the snap controls talk to the session from code-behind. -->
         <Border Grid.Row="0" Padding="10,5" Background="#181820"
                 BorderBrush="#26263A" BorderThickness="0,0,0,1">
             <DockPanel x:Name="ToolbarRoot" x:DataType="local:LandscapeToolbarViewModel">
+                <!-- Grid snap: translate drags move in whole steps of the step size along
+                     each world axis, anchored at the object's start position. -->
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8"
+                            VerticalAlignment="Center" Margin="14,0,0,0">
+                    <CheckBox x:Name="GridSnapBox" VerticalAlignment="Center"
+                              Content="Snap to grid" Click="GridSnap_Changed" />
+                    <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Step" />
+                    <NumericUpDown x:Name="GridStepBox" Width="110" VerticalAlignment="Center"
+                                   Minimum="0.01" Maximum="65536" Increment="1" FormatString="0.##"
+                                   Value="256" ValueChanged="GridStep_Changed" />
+                </StackPanel>
                 <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" FontWeight="SemiBold"
                            Margin="0,0,8,0" Text="Landscape brush" />
                 <ComboBox DockPanel.Dock="Left" x:Name="BrushBox" VerticalAlignment="Center" MinWidth="200"
@@ -60,6 +72,15 @@
                                     Value="{Binding Strength, Mode=TwoWay}" />
                             <TextBlock Width="34" VerticalAlignment="Center" Foreground="#A8A8B4"
                                        Text="{Binding Strength, StringFormat={}{0:0.00}}" />
+                        </StackPanel>
+
+                        <!-- Flatten height: sampled where the stroke starts; editable here
+                             to set one (the next stroke resamples it). -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowFlatten}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Flatten height" />
+                            <NumericUpDown Width="120" VerticalAlignment="Center" Increment="5"
+                                           FormatString="0.##" Value="{Binding FlattenHeight, Mode=TwoWay}" />
                         </StackPanel>
 
                         <!-- Colour: the Colour brush's target vertex colour. -->
@@ -111,6 +132,14 @@
                         <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="#A8A8B4"
                                    IsVisible="{Binding ShowFlowDirection}"
                                    Text="Drag across the water to set the flow direction: the drag's movement is the direction it flows." />
+                        <!-- Flow brushes: export the painted flowmaps as Flow.gx.gy.dds
+                             next to the demo executable. -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowFlowExport}">
+                            <Button Click="ExportFlowmaps_Click">Export flowmaps</Button>
+                            <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="#A8A8B4"
+                                       Text="(next to the demo exe)" />
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
@@ -270,6 +299,19 @@
                     HorizontalAlignment="Right" VerticalAlignment="Top">
                 <TextBlock x:Name="KeybindGuide" FontSize="11" FontFamily="Consolas" Foreground="#C8C8D4"
                            TextAlignment="Right" />
+            </Border>
+            <!-- The landscape brush's readout under the viewport: the cursor's cell and
+                 height on the terrain, and a "sculpting" mark while a stroke is running
+                 (bound to LandscapeToolbarViewModel in code-behind). -->
+            <Border x:Name="LandscapeInfoHost" Margin="10,8" Padding="8,5" CornerRadius="4"
+                    Background="#B0101018" IsHitTestVisible="False" x:DataType="local:LandscapeToolbarViewModel"
+                    HorizontalAlignment="Left" VerticalAlignment="Bottom">
+                <StackPanel Spacing="1">
+                    <TextBlock FontSize="12" FontFamily="Consolas" Foreground="#E8E8F0"
+                               Text="{Binding CursorText}" />
+                    <TextBlock FontSize="12" FontFamily="Consolas" Foreground="#4DE680" Text="Sculpting…"
+                               IsVisible="{Binding StrokeActive}" />
+                </StackPanel>
             </Border>
         </Panel>
         </Grid>

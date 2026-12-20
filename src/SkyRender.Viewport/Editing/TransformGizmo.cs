@@ -92,6 +92,15 @@ public sealed class TransformGizmo
     /// origin point to find.</summary>
     public float ScaleDragSensitivity { get; set; } = 0.5f;
 
+    /// <summary>Snap translate drags to the grid: each dragged node's position moves in whole
+    /// steps of <see cref="GridSnapStep"/> along each world axis, anchored at the position it
+    /// started the drag at (a node starting at 1 with a 256 step lands on 1, 257, 513...).</summary>
+    public bool GridSnapEnabled { get; set; }
+
+    /// <summary>The grid step for <see cref="GridSnapEnabled"/>: world units along X, Y and Z
+    /// (one step for all three axes). Ignored when zero or negative.</summary>
+    public float GridSnapStep { get; set; } = 256f;
+
     public TransformMode Mode { get; set; } = TransformMode.Translate;
 
     /// <summary>The colors of the X, Y and Z axis arrows (red, green, blue).</summary>

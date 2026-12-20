@@ -1,24 +1,18 @@
 using System.Diagnostics;
 using System.Linq;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Threading;
-using ImGuiNET;
 using Mutagen.Bethesda.Plugins;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
 using SkyRender.Avalonia;
 using SkyRender.Viewport.Host;
 using SkyRender.Viewport.Input;
-using SkyRender.Viewport.Landscape;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
 using SkyRender.World;
 
 namespace SkyRender.CellDemo.Avalonia;
-
-using NVector2 = System.Numerics.Vector2;
-using NVector4 = System.Numerics.Vector4;
 
 /// <summary>
 /// The 3D view: <see cref="SkyRenderGlControl"/> rendering a cell (or, with
@@ -66,7 +60,6 @@ internal sealed class CellViewport : SkyRenderGlControl
     private PreparedScene? _pending;
     private readonly Lock _pendingLock = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private readonly ImGuiRenderer _imgui = new();
     private bool _customEyeUsed;
     private bool _streamCameraFramed;
     private int _settleFrames;
@@ -167,11 +160,6 @@ internal sealed class CellViewport : SkyRenderGlControl
                 _streamer?.RefreshLandscape(cell.GridX, cell.GridY);
             _session.Loader.LandWriter.Sync(cell);
         };
-
-        // Dear ImGui: the landscape tool's in-viewport window. Initialized with the scene's
-        // context current; rendered after the scene each frame; the input handlers below
-        // feed it before the session's sink and keep captured events away from it.
-        _imgui.Init();
 
         // Both install paths (the single-cell scene swapped in OnGlFrame and the streamer)
         // register their placed references through RegisterReference, so the host API can
@@ -296,12 +284,6 @@ internal sealed class CellViewport : SkyRenderGlControl
 
         viewport.Render(width, height);
 
-        // The in-viewport tool UI: ImGui over the scene, in the same context. Display size
-        // and mouse are DIPs; the framebuffer scale is the render scaling.
-        _imgui.NewFrame(dt, (float)Bounds.Width, (float)Bounds.Height, (float)scaling);
-        LandscapeWindow();
-        _imgui.Render();
-
         OverlayTick();
         FlickerProbe(width, height);
         ShotAndExit(width, height);
@@ -322,216 +304,8 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.FlySpeed = data.Interior ? 400f : 1500f;
     }
 
-    // ---- input: ImGui first, the session's sink second ----
-    // ImGui's capture flags reflect the last frame's layout, so a drag that started in the
-    // viewport must keep reaching the sink even when the pointer crosses an ImGui window:
-    // _sinkDragging pins the routing from press to release.
-
-    private bool _sinkDragging;
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        _imgui.ForwardKey(e.Key, down: true);
-        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
-        base.OnKeyDown(e);
-    }
-
-    protected override void OnKeyUp(KeyEventArgs e)
-    {
-        _imgui.ForwardKey(e.Key, down: false);
-        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
-        base.OnKeyUp(e);
-    }
-
-    protected override void OnTextInput(TextInputEventArgs e)
-    {
-        // ImGui's InputText draws from character events, not key events: without these the
-        // tool window's search box accepts Backspace and Enter but never types a letter.
-        if (e.Text is { } text)
-            foreach (var ch in text)
-                _imgui.ForwardCharacter(ch);
-        if (_imgui.WantCaptureKeyboard) { e.Handled = true; return; }
-        base.OnTextInput(e);
-    }
-
-    protected override void OnPointerPressed(PointerPressedEventArgs e)
-    {
-        var point = e.GetCurrentPoint(this);
-        var p = e.GetPosition(this);
-        _imgui.PointerMove((float)p.X, (float)p.Y);
-        _imgui.MouseButton(point.Properties.IsLeftButtonPressed, point.Properties.IsMiddleButtonPressed,
-            point.Properties.IsRightButtonPressed, down: true);
-        if (_imgui.WantCaptureMouse && !_sinkDragging) { e.Handled = true; return; }
-        _sinkDragging = true;
-        base.OnPointerPressed(e);
-    }
-
-    protected override void OnPointerMoved(PointerEventArgs e)
-    {
-        var p = e.GetPosition(this);
-        _imgui.PointerMove((float)p.X, (float)p.Y);
-        if (_imgui.WantCaptureMouse && !_sinkDragging) { e.Handled = true; return; }
-        base.OnPointerMoved(e);
-    }
-
-    protected override void OnPointerReleased(PointerReleasedEventArgs e)
-    {
-        var point = e.GetCurrentPoint(this);
-        _imgui.MouseButton(point.Properties.IsLeftButtonPressed, point.Properties.IsMiddleButtonPressed,
-            point.Properties.IsRightButtonPressed, down: false);
-        bool dragging = _sinkDragging;
-        _sinkDragging = false;
-        if (!dragging && _imgui.WantCaptureMouse) { e.Handled = true; return; }
-        base.OnPointerReleased(e);
-    }
-
-    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
-    {
-        _imgui.Wheel((float)e.Delta.X, (float)e.Delta.Y);
-        if (_imgui.WantCaptureMouse) { e.Handled = true; return; }
-        base.OnPointerWheelChanged(e);
-    }
-
-    /// <summary>The paint texture picker's state: every landscape texture (LTEX) in the load
-    /// order, resolved once on first use, plus the search box's text. The dropdown lists the
-    /// entries whose label matches the search. The base is not a choice: it is the quadrant's
-    /// own base texture (the record's BTXT), and it shows wherever no layer covers.</summary>
-    private readonly List<(string Label, TerrainTexture Texture)> _paintChoices = [];
-    private string _paintSearch = "";
-    private bool _paintChoicesLoaded;
-
-    private void RefreshPaintChoices()
-    {
-        _paintChoicesLoaded = true;
-        _paintChoices.Clear();
-        _paintChoices.AddRange(_session.Game.LandscapeTextures
-            .Select(ltex => (Label: ltex.EditorID ?? ltex.FormKey.ToString(),
-                Texture: _session.Loader.LandscapeTexture(ltex.FormKey)))
-            .OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase));
-    }
-
-    /// <summary>The landscape tool's in-viewport window (Dear ImGui). Reads and writes the
-    /// session's landscape tool directly — both run on the GL thread.</summary>
-    private void LandscapeWindow()
-    {
-        if (_viewport is not { } viewport) return;
-        var tool = viewport.LandscapeTool;
-        ImGui.SetNextWindowSize(new NVector2(300, 0), ImGuiCond.FirstUseEver);
-        if (!ImGui.Begin("Landscape")) { ImGui.End(); return; }
-
-        // Tool buttons: the engaged one highlights. Paint/Erase arrive with the paint phase.
-        void ToolButton(LandscapeToolKind kind, string label)
-        {
-            bool active = tool.Kind == kind;
-            if (active) ImGui.PushStyleColor(ImGuiCol.Button, new NVector4(0.16f, 0.45f, 0.75f, 1f));
-            if (ImGui.Button(label, new NVector2(52, 0))) tool.Kind = kind;
-            if (active) ImGui.PopStyleColor();
-            ImGui.SameLine();
-        }
-        ToolButton(LandscapeToolKind.None, "Off");
-        ToolButton(LandscapeToolKind.Raise, "Raise");
-        ToolButton(LandscapeToolKind.Lower, "Lower");
-        ImGui.NewLine();
-        ToolButton(LandscapeToolKind.Flatten, "Flatten");
-        ToolButton(LandscapeToolKind.Drag, "Drag");
-        ToolButton(LandscapeToolKind.Smooth, "Smooth");
-        ImGui.NewLine();
-        ToolButton(LandscapeToolKind.Paint, "Paint");
-        ToolButton(LandscapeToolKind.Erase, "Erase");
-        ToolButton(LandscapeToolKind.VertexPaint, "Color");
-        ToolButton(LandscapeToolKind.WaterFlow, "Flow");
-        ImGui.NewLine();
-
-        // The paint target: every landscape texture (LTEX) in the load order, narrowed by
-        // the search box. The base is not a choice — it shows wherever no layer covers; the
-        // Erase tool with no texture selected strips every layer back to it.
-        if (!_paintChoicesLoaded) RefreshPaintChoices();
-        ImGui.InputText("Search", ref _paintSearch, 64);
-        var search = _paintSearch.Trim();
-        var matches = string.IsNullOrEmpty(search)
-            ? _paintChoices
-            : _paintChoices.Where(c => c.Label.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-        int matchIndex = matches.FindIndex(c => ReferenceEquals(c.Texture, tool.PaintTexture));
-        if (ImGui.Combo("Texture", ref matchIndex, matches.Select(c => c.Label).ToArray(), matches.Count)
-            && matchIndex >= 0 && matchIndex < matches.Count)
-            tool.PaintTexture = matches[matchIndex].Texture;
-        if (tool.PaintTexture is { } painted)
-            ImGui.TextDisabled(painted.DiffusePath);
-        else
-            ImGui.TextDisabled("no texture: erase strips every layer");
-
-        ImGui.Separator();
-        float radius = tool.Radius;
-        if (ImGui.SliderFloat("Radius", ref radius, 32f, 4096f, "%.0f", ImGuiSliderFlags.Logarithmic))
-            tool.Radius = radius;
-        float strength = tool.Strength;
-        if (ImGui.SliderFloat("Strength", ref strength, 0.01f, 1f, "%.2f")) tool.Strength = strength;
-        if (tool.Kind == LandscapeToolKind.Flatten)
-        {
-            float flatten = tool.FlattenHeight;
-            if (ImGui.DragFloat("Flatten height", ref flatten, 5f)) tool.FlattenHeight = flatten;
-            ImGui.SameLine();
-            ImGui.TextDisabled("(sampled at stroke start)");
-        }
-        if (tool.Kind == LandscapeToolKind.VertexPaint)
-        {
-            var color = tool.VertexColor;
-            if (ImGui.ColorEdit3("Colour", ref color)) tool.VertexColor = color;
-        }
-        if (tool.Kind == LandscapeToolKind.WaterFlow)
-        {
-            int mode = (int)tool.FlowMode;
-            if (ImGui.Combo("Paints", ref mode, ["Direction", "Speed", "Scale"], 3))
-                tool.FlowMode = (WaterFlowBrushMode)mode;
-            if (tool.FlowMode == WaterFlowBrushMode.Direction)
-            {
-                ImGui.TextDisabled("Drag across the water to set the flow direction:");
-                ImGui.TextDisabled("the drag's movement is the direction it flows.");
-            }
-            if (tool.FlowMode == WaterFlowBrushMode.Speed)
-            {
-                float speed = tool.FlowSpeed;
-                if (ImGui.SliderFloat("Speed", ref speed, 0f, 1f, "%.2f")) tool.FlowSpeed = speed;
-            }
-            if (tool.FlowMode == WaterFlowBrushMode.Scale)
-            {
-                float scale = tool.FlowScale;
-                if (ImGui.SliderFloat("Scale", ref scale, 0f, 1f, "%.2f")) tool.FlowScale = scale;
-            }
-            if (ImGui.Button("Export flowmaps"))
-            {
-                int exported = 0;
-                foreach (var w in _viewport.Landscape.WaterEntries)
-                {
-                    if (w.Surface.Flowmap is not { } map || w.Surface.FlowmapMod is not { } mod) continue;
-                    int gx = (int)MathF.Floor((w.Surface.X0 + w.Surface.X1) * 0.5f / 4096f);
-                    int gy = (int)MathF.Floor((w.Surface.Y0 + w.Surface.Y1) * 0.5f / 4096f);
-                    var dir = System.IO.Path.Combine(AppContext.BaseDirectory, "Textures", "Water", mod);
-                    System.IO.Directory.CreateDirectory(dir);
-                    SkyRender.CellCore.FlowmapDds.Write(System.IO.Path.Combine(dir, $"Flow.{gx}.{gy}.dds"), map);
-                    exported++;
-                }
-                _session.Log.LogMessage($"Exported {exported} flowmap(s) to {AppContext.BaseDirectory}\\Textures\\Water");
-            }
-            ImGui.SameLine();
-            ImGui.TextDisabled("(next to the demo exe)");
-        }
-
-        ImGui.Separator();
-        if (tool.Cursor is { } cursor)
-        {
-            int gx = (int)MathF.Floor(cursor.X / 4096f), gy = (int)MathF.Floor(cursor.Y / 4096f);
-            ImGui.Text($"Cursor: cell ({gx}, {gy})  z {cursor.Z:F0}");
-        }
-        else ImGui.TextDisabled("Cursor: off terrain");
-        if (tool.StrokeActive) ImGui.TextColored(new NVector4(0.3f, 0.9f, 0.4f, 1f), "Sculpting…");
-        ImGui.TextDisabled("Left-drag on terrain to sculpt. [-] [+] radius.");
-        ImGui.End();
-    }
-
     protected override void OnGlDeinitialized()
     {
-        _imgui.Dispose();
         _viewport?.Dispose();
         _viewport = null;
         _streamer?.Dispose();

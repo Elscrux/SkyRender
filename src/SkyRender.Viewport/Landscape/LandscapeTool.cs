@@ -46,7 +46,7 @@ public enum WaterFlowBrushMode
 }
 
 /// <summary>The landscape tool's live settings and cursor state. A host UI (the demo's
-/// ImGui window) writes the settings; the session fills <see cref="Cursor"/> and
+/// Avalonia toolbar) writes the settings; the session fills <see cref="Cursor"/> and
 /// <see cref="StrokeActive"/> every frame while a tool is engaged.</summary>
 public sealed class LandscapeToolState
 {

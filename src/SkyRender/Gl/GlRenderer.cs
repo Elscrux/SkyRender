@@ -1938,8 +1938,8 @@ public class GlRenderer : IDisposable
         TimeSeconds = (float)_clock.Elapsed.TotalSeconds;
         // The scene arms depth test, cull face and the LEQUAL depth function once at init
         // and every pass relies on them staying set. A host overlay that draws between
-        // frames (an ImGui pass, a native toolbar) can leak a disable; re-arm here so one
-        // leaked frame can never turn into every later frame rendering without depth.
+        // frames (a native toolbar) can leak a disable; re-arm here so one leaked frame can
+        // never turn into every later frame rendering without depth.
         GL.Enable(EnableCap.DepthTest);
         GL.DepthFunc(DepthFunction.Lequal);
         GL.Enable(EnableCap.CullFace);

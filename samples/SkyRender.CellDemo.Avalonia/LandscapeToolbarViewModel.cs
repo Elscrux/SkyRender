@@ -18,7 +18,8 @@ public sealed class LandscapeTextureItem(string label, TerrainTexture texture)
 }
 
 /// <summary>A snapshot of the session's landscape tool settings — what the toolbar mirrors
-/// and posts. A record: value equality tells the frame watcher when anything changed.</summary>
+/// and posts. A record: value equality tells the frame watcher when anything changed. The
+/// cursor and stroke fields are the session's live readout (written on the GL thread).</summary>
 public readonly record struct LandscapeToolbarState(
     LandscapeToolKind Kind,
     float Radius,
@@ -27,25 +28,29 @@ public readonly record struct LandscapeToolbarState(
     WaterFlowBrushMode FlowMode,
     float FlowSpeed,
     float FlowScale,
-    System.Numerics.Vector3 VertexColor);
+    System.Numerics.Vector3 VertexColor,
+    float FlattenHeight,
+    System.Numerics.Vector3? Cursor,
+    bool StrokeActive);
 
 /// <summary>
 /// The landscape toolbar's state, bound from the XAML: the brush picker
 /// (<see cref="BrushItems"/>, <see cref="Selected"/> — one icon+label entry per
 /// <see cref="LandscapeToolKind"/> under section headings) and the active brush's settings
 /// (<see cref="RadiusScale"/>/<see cref="Radius"/>, <see cref="Strength"/>, the searchable
-/// texture picker, and the flow brush's <see cref="FlowMode"/> with its speed/scale
-/// sliders). The Show* flags drive which settings the XAML shows for the active brush.
+/// texture picker, the Flatten brush's height, and the flow brush's <see cref="FlowMode"/>
+/// with its speed/scale sliders), plus the read-only cursor / stroke readout under the
+/// viewport. The Show* flags drive which settings the XAML shows for the active brush.
 ///
 /// <para>Every user change raises <see cref="Changed"/> (the window posts the whole
-/// <see cref="State"/> to the session); a change made elsewhere — the viewport's ImGui
-/// window sets the same settings on the GL thread — arrives through <see cref="Sync"/>,
-/// which mirrors it without raising <see cref="Changed"/>.</para>
+/// <see cref="State"/> to the session); a change made on the GL thread — the session
+/// samples the Flatten height at a stroke's start and moves the brush cursor — arrives
+/// through <see cref="Sync"/>, which mirrors it without raising <see cref="Changed"/>.</para>
 /// </summary>
 public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
 {
     // The radius slider is logarithmic: 0 -> 32, 1 -> 4096 world units, so the small
-    // brush sizes get half the track (ImGui's ImGuiSliderFlags_Logarithmic).
+    // brush sizes get half the track.
     private const double MinRadius = 32.0;
     private const double MaxRadius = 4096.0;
     private const double MinStrength = 0.01;
@@ -59,6 +64,9 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
     private WaterFlowBrushMode _flowMode = WaterFlowBrushMode.Direction;
     private double _flowSpeed = 1.0;
     private double _flowScale = 1.0;
+    private double _flattenHeight;
+    private string _cursorText = "Cursor: off terrain";
+    private bool _strokeActive;
     private Color _vertexColor = Colors.White;
     private List<LandscapeTextureItem> _allTextures = [];
     private IReadOnlyList<LandscapeTextureItem> _textureItems = [];
@@ -209,6 +217,20 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>The height the Flatten brush drags the terrain towards (sampled at the
+    /// stroke's start; editable here to set one before the stroke).</summary>
+    public double FlattenHeight
+    {
+        get => _flattenHeight;
+        set
+        {
+            if (double.IsNaN(value) || Math.Abs(value - _flattenHeight) < 1e-4) return;
+            _flattenHeight = value;
+            Raise(nameof(FlattenHeight));
+            Changed?.Invoke();
+        }
+    }
+
     /// <summary>The colour the Colour brush blends the terrain's vertex colours towards.</summary>
     public Color VertexColor
     {
@@ -222,6 +244,14 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>The brush cursor readout: its cell and height on the terrain, or "off
+    /// terrain" while the pointer is not over it or no brush is engaged.</summary>
+    public string CursorText => _cursorText;
+
+    /// <summary>True while a brush stroke is in progress (the left button is down over
+    /// the terrain).</summary>
+    public bool StrokeActive => _strokeActive;
+
     // ---- which settings the active brush shows ----
 
     public bool ShowOptions => _kind != LandscapeToolKind.None;
@@ -230,14 +260,17 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
     /// no texture target (it strips every layer under the brush).</summary>
     public bool ShowTexture => _kind == LandscapeToolKind.Paint;
 
+    public bool ShowFlatten => _kind == LandscapeToolKind.Flatten;
     public bool ShowVertexColor => _kind == LandscapeToolKind.VertexPaint;
     public bool ShowFlowSpeed => _kind == LandscapeToolKind.WaterFlow && _flowMode == WaterFlowBrushMode.Speed;
     public bool ShowFlowScale => _kind == LandscapeToolKind.WaterFlow && _flowMode == WaterFlowBrushMode.Scale;
     public bool ShowFlowDirection => _kind == LandscapeToolKind.WaterFlow && _flowMode == WaterFlowBrushMode.Direction;
+    public bool ShowFlowExport => _kind == LandscapeToolKind.WaterFlow;
 
     /// <summary>The current settings as one snapshot (read on the UI thread, posted to the session).</summary>
     public LandscapeToolbarState State => new(_kind, (float)_radius, (float)_strength,
-        _selectedTexture?.Texture, _flowMode, (float)_flowSpeed, (float)_flowScale, ToVector(_vertexColor));
+        _selectedTexture?.Texture, _flowMode, (float)_flowSpeed, (float)_flowScale, ToVector(_vertexColor),
+        (float)_flattenHeight, null, false);
 
     public LandscapeToolbarViewModel()
     {
@@ -325,9 +358,10 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
         RefreshTextureItems();
     }
 
-    /// <summary>Applies the session's live settings (the ImGui window changed them on the GL
-    /// thread). The window marshals this onto the UI thread. Raises no <see cref="Changed"/>:
-    /// these are already the session's values.</summary>
+    /// <summary>Applies the session's live settings and readout (the GL thread owns them:
+    /// a stroke samples the Flatten height and the brush cursor tracks the pointer). The
+    /// window marshals this onto the UI thread. Raises no <see cref="Changed"/>: these are
+    /// already the session's values.</summary>
     public void Sync(LandscapeToolbarState state)
     {
         bool kindChanged = _kind != state.Kind;
@@ -384,6 +418,27 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
             Raise(nameof(VertexColor));
         }
 
+        if (Math.Abs((double)state.FlattenHeight - _flattenHeight) > 1e-3)
+        {
+            _flattenHeight = state.FlattenHeight;
+            Raise(nameof(FlattenHeight));
+        }
+
+        var cursorText = state.Cursor is { } cursor
+            ? $"Cursor: cell ({(int)MathF.Floor(cursor.X / 4096f)}, {(int)MathF.Floor(cursor.Y / 4096f)})  z {cursor.Z:0}"
+            : "Cursor: off terrain";
+        if (_cursorText != cursorText)
+        {
+            _cursorText = cursorText;
+            Raise(nameof(CursorText));
+        }
+
+        if (_strokeActive != state.StrokeActive)
+        {
+            _strokeActive = state.StrokeActive;
+            Raise(nameof(StrokeActive));
+        }
+
         // Resolve the session's texture to the matching picker entry (record equality;
         // null when the session has no texture selected). Skipped while the Erase brush is
         // active: it has no texture target (the picker hides), so the paint brush's
@@ -413,10 +468,12 @@ public sealed class LandscapeToolbarViewModel : INotifyPropertyChanged
     {
         Raise(nameof(ShowOptions));
         Raise(nameof(ShowTexture));
+        Raise(nameof(ShowFlatten));
         Raise(nameof(ShowVertexColor));
         Raise(nameof(ShowFlowSpeed));
         Raise(nameof(ShowFlowScale));
         Raise(nameof(ShowFlowDirection));
+        Raise(nameof(ShowFlowExport));
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

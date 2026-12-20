@@ -671,9 +671,19 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     }
 
     /// <summary>Moves every dragged node by <paramref name="deltaWorld"/> (Z-up) from its
-    /// grab-time placement.</summary>
-    private static void ApplyPlacementDelta(GizmoDrag drag, System.Numerics.Vector3 deltaWorld)
+    /// grab-time placement. With grid snapping on, the delta is rounded to whole grid steps
+    /// per world axis first, so every node lands on its own grab-time coordinate plus a
+    /// multiple of the step (anchored at where it started, not at absolute multiples).</summary>
+    private void ApplyPlacementDelta(GizmoDrag drag, System.Numerics.Vector3 deltaWorld)
     {
+        if (Gizmo.GridSnapEnabled && Gizmo.GridSnapStep > 0f)
+        {
+            var step = Gizmo.GridSnapStep;
+            deltaWorld = new System.Numerics.Vector3(
+                MathF.Round(deltaWorld.X / step, MidpointRounding.AwayFromZero) * step,
+                MathF.Round(deltaWorld.Y / step, MidpointRounding.AwayFromZero) * step,
+                MathF.Round(deltaWorld.Z / step, MidpointRounding.AwayFromZero) * step);
+        }
         foreach (var (node, start) in drag.Starts)
             node.SetPlacement(start with { Position = start.Position + deltaWorld });
     }

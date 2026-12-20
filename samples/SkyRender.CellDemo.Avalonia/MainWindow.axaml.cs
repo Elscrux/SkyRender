@@ -45,6 +45,7 @@ public partial class MainWindow : Window
         // brush and its settings, and a change is posted to the session (the only
         // host->renderer path).
         ToolbarRoot.DataContext = _landscapeToolbar;
+        LandscapeInfoHost.DataContext = _landscapeToolbar;
         _landscapeToolbar.Changed += ApplyToolbarToSession;
         StreamBox.IsChecked = _options.Stream;
         RadiusBox.SelectedItem = RadiusBox.Items.OfType<ComboBoxItem>()
@@ -89,7 +90,7 @@ public partial class MainWindow : Window
         _loader = new SceneLoader(game, _assets, _log);
 
         // The toolbar's paint-texture picker: every landscape texture (LTEX) in the load
-        // order (the same list the in-viewport ImGui window offers).
+        // order, searchable in the toolbar.
         var loader = _loader;
         _landscapeToolbar.SetTextures(game.LandscapeTextures
             .Select(ltex => (Label: ltex.EditorID ?? ltex.FormKey.ToString(),
@@ -266,9 +267,10 @@ public partial class MainWindow : Window
         };
         host.CommandError += ex => LogEvent("error: " + ex.Message);
 
-        // The landscape toolbar mirrors the session's live brush and settings: the
-        // in-viewport ImGui window changes them on the GL thread, so watch the state
-        // there and marshal changes onto the UI thread, where the bindings follow.
+        // The landscape toolbar mirrors the session's live brush and settings: the GL
+        // thread samples the Flatten height at a stroke's start and moves the brush
+        // cursor, so watch the state there and marshal changes onto the UI thread, where
+        // the bindings and the readout follow.
         var lastState = LandscapeToolbarStateOf(session.LandscapeTool);
         _landscapeToolbar.Sync(lastState);
         session.Updated += _ =>
@@ -278,6 +280,9 @@ public partial class MainWindow : Window
             lastState = state;
             Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
         };
+
+        // A fresh session (each cell gets its own) takes the toolbar's grid snap settings.
+        ApplyGridSnapToSession();
         LogEvent("host ready");
     }
 
@@ -369,7 +374,7 @@ public partial class MainWindow : Window
     /// (read on the GL thread by the frame watcher).</summary>
     private static LandscapeToolbarState LandscapeToolbarStateOf(LandscapeToolState tool) =>
         new(tool.Kind, tool.Radius, tool.Strength, tool.PaintTexture, tool.FlowMode, tool.FlowSpeed, tool.FlowScale,
-            tool.VertexColor);
+            tool.VertexColor, tool.FlattenHeight, tool.Cursor, tool.StrokeActive);
 
     /// <summary>A toolbar edit: posts the whole snapshot to the session's landscape tool on
     /// the GL thread's next frame. The snapshot is taken here, on the UI thread.</summary>
@@ -383,6 +388,7 @@ public partial class MainWindow : Window
             tool.Kind = state.Kind;
             tool.Radius = state.Radius;
             tool.Strength = state.Strength;
+            tool.FlattenHeight = state.FlattenHeight;
             // The toolbar's Erase brush has no texture setting: it strips every layer under
             // the brush (no target texture), never a hidden paint target from before.
             tool.PaintTexture = state.Kind == LandscapeToolKind.Erase ? null : state.PaintTexture;
@@ -390,6 +396,49 @@ public partial class MainWindow : Window
             tool.FlowSpeed = state.FlowSpeed;
             tool.FlowScale = state.FlowScale;
             tool.VertexColor = state.VertexColor;
+        });
+    }
+
+    /// <summary>A grid snap control changed (enable or step): posts the session's gizmo
+    /// snap settings. One step size serves all three axes.</summary>
+    private void GridSnap_Changed(object? sender, RoutedEventArgs e) => ApplyGridSnapToSession();
+
+    private void GridStep_Changed(object? sender, NumericUpDownValueChangedEventArgs e) => ApplyGridSnapToSession();
+
+    /// <summary>Pushes the toolbar's grid snap enable and step into the session's gizmo, on
+    /// the GL thread (a new session starts with snapping off).</summary>
+    private void ApplyGridSnapToSession()
+    {
+        if (_viewportSession is not { } session) return;
+        bool enabled = GridSnapBox.IsChecked == true;
+        float step = (float)(GridStepBox.Value ?? 256m);
+        session.Post(_ =>
+        {
+            session.Gizmo.GridSnapEnabled = enabled;
+            session.Gizmo.GridSnapStep = step;
+        });
+    }
+
+    /// <summary>Exports the water surfaces' painted flowmaps as Flow.gx.gy.dds next to the
+    /// demo executable (Textures/Water/&lt;mod&gt;), on the GL thread where the landscape
+    /// data lives.</summary>
+    private void ExportFlowmaps_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_viewportSession is not { } session) { LogEvent("no viewport yet"); return; }
+        session.Post(_ =>
+        {
+            int exported = 0;
+            foreach (var w in session.Landscape.WaterEntries)
+            {
+                if (w.Surface.Flowmap is not { } map || w.Surface.FlowmapMod is not { } mod) continue;
+                int gx = (int)MathF.Floor((w.Surface.X0 + w.Surface.X1) * 0.5f / 4096f);
+                int gy = (int)MathF.Floor((w.Surface.Y0 + w.Surface.Y1) * 0.5f / 4096f);
+                var dir = Path.Combine(AppContext.BaseDirectory, "Textures", "Water", mod);
+                Directory.CreateDirectory(dir);
+                SkyRender.CellCore.FlowmapDds.Write(Path.Combine(dir, $"Flow.{gx}.{gy}.dds"), map);
+                exported++;
+            }
+            _log.LogMessage($"Exported {exported} flowmap(s) to {AppContext.BaseDirectory}\\Textures\\Water");
         });
     }
 

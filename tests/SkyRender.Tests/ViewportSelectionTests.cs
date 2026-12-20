@@ -335,6 +335,124 @@ public class ViewportSelectionTests
     }
 
     [Fact]
+    public void Session_GridSnapRoundsADragToWholeStepsAnchoredAtEachNodesStart()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        node.SetPlacement(new NodePlacement(new System.Numerics.Vector3(1f, 0f, 0f), System.Numerics.Vector3.Zero, 1f));
+        var other = session.Scene!.AddNode(2, "other");
+        other.SetPlacement(new NodePlacement(new System.Numerics.Vector3(3f, 0f, 0f), System.Numerics.Vector3.Zero, 1f));
+        session.Selection!.Add(1ul);
+        session.Selection.Add(2ul);
+        session.Gizmo.GridSnapEnabled = true;
+        session.Gizmo.GridSnapStep = 5f;
+        var sink = Sink(session);
+
+        // Press on the X axis and drag ~7.4 world units right: the nearest whole 5-unit step.
+        sink.PointerMove(520f, 300f);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(620f, 300f);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        node.Placement!.Position.X.Should().BeApproximately(6f, 0.01f,
+            "one 5-unit step from the start at 1, not an absolute multiple of the step");
+        other.Placement!.Position.X.Should().BeApproximately(8f, 0.01f,
+            "both nodes shift by the same snapped delta, each anchored at its own start");
+        node.Placement.Position.Y.Should().Be(0f);
+        node.Placement.Position.Z.Should().Be(0f);
+        session.Dispose();
+
+        // A drag shorter than half a step rounds to zero steps: the node stays where it started.
+        var shortSession = NewSelectionSession(out _, out var still);
+        still.SetPlacement(new NodePlacement(new System.Numerics.Vector3(1f, 0f, 0f), System.Numerics.Vector3.Zero, 1f));
+        shortSession.Selection!.Add(1ul);
+        shortSession.Gizmo.GridSnapEnabled = true;
+        shortSession.Gizmo.GridSnapStep = 5f;
+        var shortSink = Sink(shortSession);
+
+        shortSink.PointerMove(520f, 300f);
+        shortSink.ButtonDown(ViewportMouseButton.Left);
+        shortSession.Update(0.016f, Width, Height);
+        shortSink.PointerMove(540f, 300f);
+        shortSession.Update(0.016f, Width, Height);
+        shortSink.ButtonUp(ViewportMouseButton.Left);
+        shortSession.Update(0.016f, Width, Height);
+
+        still.Placement!.Position.X.Should().BeApproximately(1f, 0.001f, "a sub-step drag leaves the node at its start");
+        shortSession.Dispose();
+    }
+
+    [Fact]
+    public void Session_GridSnapOffOrNonPositiveStepLeavesTheDragContinuous()
+    {
+        foreach (var (enabled, step) in new[] { (false, 5f), (true, 0f), (true, -5f) })
+        {
+            var session = NewSelectionSession(out _, out var node);
+            node.SetPlacement(new NodePlacement(new System.Numerics.Vector3(1f, 0f, 0f), System.Numerics.Vector3.Zero, 1f));
+            session.Selection!.Add(1ul);
+            session.Gizmo.GridSnapEnabled = enabled;
+            session.Gizmo.GridSnapStep = step;
+            var sink = Sink(session);
+
+            sink.PointerMove(520f, 300f);
+            sink.ButtonDown(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+            sink.PointerMove(620f, 300f);
+            session.Update(0.016f, Width, Height);
+            sink.ButtonUp(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+
+            node.Placement!.Position.X.Should().BeGreaterThan(5f,
+                $"snap off (enabled={enabled}, step={step}) leaves the free drag");
+            node.Placement.Position.X.Should().BeLessThan(10f);
+            session.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Session_GridSnapRoundsBothAxesOfAPlaneDragFromTheStartPosition()
+    {
+        var session = NewSelectionSession(out _, out var node);
+        session.Camera.Elevation = 30f;
+        var start = new System.Numerics.Vector3(3f, 0f, 7f);
+        node.SetPlacement(new NodePlacement(start, System.Numerics.Vector3.Zero, 1f));
+        session.Selection!.Add(1ul);
+        session.Gizmo.GridSnapEnabled = true;
+        session.Gizmo.GridSnapStep = 1f;
+        var sink = Sink(session);
+
+        var pivot = node.Transform.ExtractTranslation();
+        (float px, float py)? press = null;
+        for (float y = 0; y < Height && press is null; y += 4)
+            for (float x = 0; x < Width && press is null; x += 4)
+                if (session.Gizmo.PickPart(session.Camera, x, y, Width, Height, pivot,
+                        TransformMode.Translate, hasBounds: false) is { } part
+                    && part.Kind == GizmoPartKind.Plane && part.Axis == GizmoAxis.X && part.Axis2 == GizmoAxis.Y)
+                    press = (x, y);
+        press.Should().NotBeNull("the XY plane square must be on screen at this angle");
+        var (sx, sy) = press!.Value;
+
+        sink.PointerMove(sx, sy);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(sx + 60, sy - 40);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        var placement = node.Placement!;
+        float dx = placement.Position.X - start.X, dz = placement.Position.Z - start.Z;
+        dx.Should().NotBe(0f, "the plane drag moved the node along its first axis");
+        dz.Should().NotBe(0f, "the plane drag moved the node along its second axis");
+        (dx - MathF.Round(dx)).Should().BeApproximately(0f, 1e-3f, "world X moved in whole steps from the start");
+        (dz - MathF.Round(dz)).Should().BeApproximately(0f, 1e-3f, "world Z moved in whole steps from the start");
+        placement.Position.Y.Should().Be(0f, "the plane drag stays in the plane");
+        session.Dispose();
+    }
+
+    [Fact]
     public void Session_GizmoRotateTurnsTheSelectionAboutUp()
     {
         var session = NewSelectionSession(out _, out var nodeA);
