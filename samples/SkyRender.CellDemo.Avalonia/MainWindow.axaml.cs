@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using Mutagen.Bethesda.Plugins;
 using SkyRender.CellDemo;
 using SkyRender.Viewport.Host;
+using SkyRender.Viewport.Landscape;
 using SkyRender.Viewport.Session;
 
 namespace SkyRender.CellDemo.Avalonia;
@@ -40,6 +41,11 @@ public partial class MainWindow : Window
             if (_viewportSession is { } session && _inspectedKey is { } key)
                 session.Host.UpdateReference(key, state);
         };
+        // The landscape toolbar shares the same binding pattern: the view model holds the
+        // brush and its settings, and a change is posted to the session (the only
+        // host->renderer path).
+        ToolbarRoot.DataContext = _landscapeToolbar;
+        _landscapeToolbar.Changed += ApplyToolbarToSession;
         StreamBox.IsChecked = _options.Stream;
         RadiusBox.SelectedItem = RadiusBox.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(item => item.Content?.ToString() == _options.StreamRadius.ToString()) ?? RadiusBox.Items[2];
@@ -81,6 +87,14 @@ public partial class MainWindow : Window
             extractionDirectory: Path.Combine(Path.GetTempPath(), "SkyRender.CellDemo", "extracted"));
         _assets = new AssetCache(_resolver, _log, _logGate);
         _loader = new SceneLoader(game, _assets, _log);
+
+        // The toolbar's paint-texture picker: every landscape texture (LTEX) in the load
+        // order (the same list the in-viewport ImGui window offers).
+        var loader = _loader;
+        _landscapeToolbar.SetTextures(game.LandscapeTextures
+            .Select(ltex => (Label: ltex.EditorID ?? ltex.FormKey.ToString(),
+                Texture: loader.LandscapeTexture(ltex.FormKey)))
+            .OrderBy(c => c.Label, StringComparer.OrdinalIgnoreCase));
 
         _suppressSelection = true;
         WorldBox.ItemsSource = game.Worlds;
@@ -213,6 +227,7 @@ public partial class MainWindow : Window
     private DateTime _lastCameraLog;
     private RecordKey? _inspectedKey;
     private readonly InspectorViewModel _inspector = new();
+    private readonly LandscapeToolbarViewModel _landscapeToolbar = new();
 
     /// <summary>Wires the facade's events into the demo's event log and state mirror. Runs
     /// on the UI thread (the host dispatcher marshals the events here).</summary>
@@ -250,6 +265,19 @@ public partial class MainWindow : Window
             LogEvent($"camera eye=({c.Eye.X:0},{c.Eye.Y:0},{c.Eye.Z:0}) fov={c.FieldOfViewDegrees:0}");
         };
         host.CommandError += ex => LogEvent("error: " + ex.Message);
+
+        // The landscape toolbar mirrors the session's live brush and settings: the
+        // in-viewport ImGui window changes them on the GL thread, so watch the state
+        // there and marshal changes onto the UI thread, where the bindings follow.
+        var lastState = LandscapeToolbarStateOf(session.LandscapeTool);
+        _landscapeToolbar.Sync(lastState);
+        session.Updated += _ =>
+        {
+            var state = LandscapeToolbarStateOf(session.LandscapeTool);
+            if (state == lastState) return;
+            lastState = state;
+            Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
+        };
         LogEvent("host ready");
     }
 
@@ -315,6 +343,54 @@ public partial class MainWindow : Window
         if (_viewportSession is null || _inspectedKey is not { } key) return;
         _viewportSession.Host.PlayAnimation(key, null);
         RefreshAnimations();
+    }
+
+    /// <summary>The brush picker's selection: a brush entry becomes the session's live brush
+    /// (posted to the GL thread; the flow entries also pick the flow mode); a section
+    /// heading is not a brush, so the selection snaps back to the live brush's entry.</summary>
+    private void BrushBox_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ComboBox box) return;
+        if (box.SelectedItem is LandscapeBrushItem { Kind: not null } item)
+            _landscapeToolbar.Select(item);
+        else if (box.SelectedItem is LandscapeBrushItem)
+            box.SelectedItem = _landscapeToolbar.Selected;
+    }
+
+    /// <summary>The texture picker's selection: the landscape texture the paint brushes
+    /// work on (null = erase strips every layer back to the base).</summary>
+    private void TextureBox_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ComboBox { SelectedItem: LandscapeTextureItem item })
+            _landscapeToolbar.SelectedTexture = item;
+    }
+
+    /// <summary>Snapshots the session's landscape tool settings into the toolbar's state
+    /// (read on the GL thread by the frame watcher).</summary>
+    private static LandscapeToolbarState LandscapeToolbarStateOf(LandscapeToolState tool) =>
+        new(tool.Kind, tool.Radius, tool.Strength, tool.PaintTexture, tool.FlowMode, tool.FlowSpeed, tool.FlowScale,
+            tool.VertexColor);
+
+    /// <summary>A toolbar edit: posts the whole snapshot to the session's landscape tool on
+    /// the GL thread's next frame. The snapshot is taken here, on the UI thread.</summary>
+    private void ApplyToolbarToSession()
+    {
+        if (_viewportSession is not { } session) return;
+        var state = _landscapeToolbar.State;
+        session.Post(_ =>
+        {
+            var tool = session.LandscapeTool;
+            tool.Kind = state.Kind;
+            tool.Radius = state.Radius;
+            tool.Strength = state.Strength;
+            // The toolbar's Erase brush has no texture setting: it strips every layer under
+            // the brush (no target texture), never a hidden paint target from before.
+            tool.PaintTexture = state.Kind == LandscapeToolKind.Erase ? null : state.PaintTexture;
+            tool.FlowMode = state.FlowMode;
+            tool.FlowSpeed = state.FlowSpeed;
+            tool.FlowScale = state.FlowScale;
+            tool.VertexColor = state.VertexColor;
+        });
     }
 
     private void GoTo_KeyDown(object? sender, global::Avalonia.Input.KeyEventArgs e)

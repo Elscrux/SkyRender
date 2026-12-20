@@ -6,7 +6,116 @@
         Title="SkyRender Cell Demo (Avalonia)"
         Width="1280" Height="760"
         Background="#101018">
-    <Grid ColumnDefinitions="290,*,550">
+    <Grid RowDefinitions="Auto,*">
+        <!-- The landscape brush picker as an Avalonia toolbar: the brush combo (one
+             icon+label entry per brush, with the water flowmap section split into Flow
+             direction, Flow speed and Flow scale) followed by the active brush's settings
+             — radius, strength, the searchable texture picker for Paint, the colour picker
+             for Colour and the speed/scale sliders for the flow brushes — bound to
+             LandscapeToolbarViewModel (the panel's DataContext in code-behind). The
+             in-viewport ImGui window stays and mirrors the same live LandscapeTool
+             settings. -->
+        <Border Grid.Row="0" Padding="10,5" Background="#181820"
+                BorderBrush="#26263A" BorderThickness="0,0,0,1">
+            <DockPanel x:Name="ToolbarRoot" x:DataType="local:LandscapeToolbarViewModel">
+                <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" FontWeight="SemiBold"
+                           Margin="0,0,8,0" Text="Landscape brush" />
+                <ComboBox DockPanel.Dock="Left" x:Name="BrushBox" VerticalAlignment="Center" MinWidth="200"
+                          ItemsSource="{Binding BrushItems}"
+                          SelectedItem="{Binding Selected, Mode=OneWay}"
+                          SelectionChanged="BrushBox_SelectionChanged">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate DataType="local:LandscapeBrushItem">
+                            <Grid>
+                                <!-- Section headings: a dim caption over the brushes below it. -->
+                                <TextBlock IsVisible="{Binding IsGroup}" Margin="2,5,2,2"
+                                           FontSize="11" FontWeight="SemiBold" Foreground="#8A8AA0"
+                                           Text="{Binding Label}" />
+                                <!-- Brush entries: the icon beside its label. -->
+                                <StackPanel IsVisible="{Binding !IsGroup}" Orientation="Horizontal" Spacing="8">
+                                    <Image Width="16" Height="16" Source="{Binding Icon}"
+                                           VerticalAlignment="Center" />
+                                    <TextBlock VerticalAlignment="Center" Text="{Binding Label}" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                              Margin="14,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <!-- Radius and strength: every brush but Off. -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowOptions}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Radius" />
+                            <Slider Width="110" VerticalAlignment="Center" Minimum="0" Maximum="1"
+                                    Value="{Binding RadiusScale, Mode=TwoWay}" />
+                            <TextBlock Width="34" VerticalAlignment="Center" Foreground="#A8A8B4"
+                                       Text="{Binding Radius, StringFormat={}{0:0}}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowOptions}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Strength" />
+                            <Slider Width="90" VerticalAlignment="Center" Minimum="0.01" Maximum="1"
+                                    Value="{Binding Strength, Mode=TwoWay}" />
+                            <TextBlock Width="34" VerticalAlignment="Center" Foreground="#A8A8B4"
+                                       Text="{Binding Strength, StringFormat={}{0:0.00}}" />
+                        </StackPanel>
+
+                        <!-- Colour: the Colour brush's target vertex colour. -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowVertexColor}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Colour" />
+                            <ColorPicker Width="160" VerticalAlignment="Center"
+                                         Color="{Binding VertexColor, Mode=TwoWay}" />
+                        </StackPanel>
+
+                        <!-- Paint: the landscape texture picker, with a search box narrowing
+                             the list. (Erase has no texture setting: it strips every layer
+                             under the brush.) -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowTexture}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Texture" />
+                            <TextBox Width="140" VerticalAlignment="Center" PlaceholderText="Search textures"
+                                     Text="{Binding TextureSearch, Mode=TwoWay}" />
+                            <ComboBox x:Name="TextureBox" Width="200" VerticalAlignment="Center"
+                                      ItemsSource="{Binding TextureItems}"
+                                      SelectedItem="{Binding SelectedTexture, Mode=OneWay}"
+                                      SelectionChanged="TextureBox_SelectionChanged">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate DataType="local:LandscapeTextureItem">
+                                        <TextBlock Text="{Binding Label}" ToolTip.Tip="{Binding DiffusePath}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+
+                        <!-- Flow brushes: Direction (drag across the water), Speed and Scale
+                             are separate entries in the picker; each shows its own control. -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowFlowSpeed}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Speed" />
+                            <Slider Width="100" VerticalAlignment="Center" Minimum="0" Maximum="1"
+                                    Value="{Binding FlowSpeed, Mode=TwoWay}" />
+                            <TextBlock Width="30" VerticalAlignment="Center" Foreground="#A8A8B4"
+                                       Text="{Binding FlowSpeed, StringFormat={}{0:0.00}}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowFlowScale}">
+                            <TextBlock VerticalAlignment="Center" Foreground="#C8C8D4" Text="Scale" />
+                            <Slider Width="100" VerticalAlignment="Center" Minimum="0" Maximum="1"
+                                    Value="{Binding FlowScale, Mode=TwoWay}" />
+                            <TextBlock Width="30" VerticalAlignment="Center" Foreground="#A8A8B4"
+                                       Text="{Binding FlowScale, StringFormat={}{0:0.00}}" />
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Center" FontSize="11" Foreground="#A8A8B4"
+                                   IsVisible="{Binding ShowFlowDirection}"
+                                   Text="Drag across the water to set the flow direction: the drag's movement is the direction it flows." />
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Row="1" ColumnDefinitions="290,*,550">
         <Border Grid.Column="0" Padding="10" Background="#181820">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Spacing="5">
@@ -163,5 +272,6 @@
                            TextAlignment="Right" />
             </Border>
         </Panel>
+        </Grid>
     </Grid>
 </Window>
