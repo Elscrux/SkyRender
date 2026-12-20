@@ -42,6 +42,26 @@ public class ViewportSelectionTests
         ],
     };
 
+    /// <summary>An axis-aligned box's eight corners as CPU-only geometry: enough for an
+    /// edge-picked wireframe handle (<see cref="SceneShape.PickEdges"/>), which tests the
+    /// box's edges rather than triangles.</summary>
+    private static GlMesh BoxCorners(float halfExtent) => new()
+    {
+        CpuPositions = Enumerable.Range(0, 8).Select(i => new System.Numerics.Vector3(
+            (i & 1) != 0 ? halfExtent : -halfExtent,
+            (i & 2) != 0 ? halfExtent : -halfExtent,
+            (i & 4) != 0 ? halfExtent : -halfExtent)).ToArray(),
+    };
+
+    /// <summary>A world point's screen position through the camera (the projection the
+    /// picker itself uses).</summary>
+    private static Vector2 ScreenOf(OrbitCamera camera, Vector3 world)
+    {
+        var viewProj = camera.GetViewMatrix() * camera.GetProjectionMatrix(Width / (float)Height);
+        var clip = Vector4.TransformRow(new Vector4(world, 1f), viewProj);
+        return new Vector2((clip.X / clip.W + 1f) * 0.5f * Width, (1f - clip.Y / clip.W) * 0.5f * Height);
+    }
+
     private static (SceneGraph Graph, SceneNode Node) AddTriangleNode(GlRenderer renderer, ulong id, float z = 0f)
     {
         var graph = new SceneGraph(renderer);
@@ -1714,17 +1734,99 @@ public class ViewportSelectionTests
     [Fact]
     public void EditorMarkerPickRule_EffectShapesAreNeverPickable()
     {
-        // Effect-shader shapes (mist, fog, glow) are never pickable — they span the cell and
-        // would swallow every click. The reference is picked through its marker, its solid
-        // shapes, or the bounds box drawn for a pure-effect model. A model that carries an
-        // editor marker keeps that marker pickable (it is the pick handle, and it carries an
-        // effect shader of its own); a model with no editor marker keeps its effect shapes
-        // pickable (they are all it draws).
-        EditorMarkerPickRule.IsPickable("EditorMarker", hasEffectShader: false, treeHasEditorMarker: true).Should().BeTrue();
-        EditorMarkerPickRule.IsPickable("EditorMarker", hasEffectShader: true, treeHasEditorMarker: true).Should().BeTrue();
-        EditorMarkerPickRule.IsPickable("Mist", hasEffectShader: true, treeHasEditorMarker: true).Should().BeFalse();
-        EditorMarkerPickRule.IsPickable("Body", hasEffectShader: false, treeHasEditorMarker: true).Should().BeTrue();
-        EditorMarkerPickRule.IsPickable("Glow", hasEffectShader: true, treeHasEditorMarker: false).Should().BeTrue();
+        // Effect-shader shapes (mist, fog, clouds, glow) are never pickable — they can span
+        // the cell and would swallow every click. The one exception is the Creation Kit's
+        // EditorMarker pick handle (the pick handle carries an effect shader of its own and
+        // is picked only while markers are shown); lighting-shader shapes stay pickable.
+        EditorMarkerPickRule.IsPickable("EditorMarker", hasEffectShader: false).Should().BeTrue();
+        EditorMarkerPickRule.IsPickable("EditorMarker", hasEffectShader: true).Should().BeTrue();
+        EditorMarkerPickRule.IsPickable("Mist", hasEffectShader: true).Should().BeFalse();
+        EditorMarkerPickRule.IsPickable("Glow", hasEffectShader: true).Should().BeFalse();
+        EditorMarkerPickRule.IsPickable("Body", hasEffectShader: false).Should().BeTrue();
+
+        // A marker-flagged reference's whole model is the marker gizmo (XMarker's
+        // MarkerX:0 and friends carry effect shaders): its shapes stay pickable — the
+        // picker gates them on the editor-markers toggle — so it needs no bounds box.
+        EditorMarkerPickRule.IsPickable("MarkerX:0", hasEffectShader: true, markerReference: true).Should().BeTrue();
+        EditorMarkerPickRule.IsPickable("MarkerX:0", hasEffectShader: true, markerReference: false).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Picker_WireframeHandleIsHitOnlyNearItsEdges()
+    {
+        // The bounds box of an effect-only model is picked where it is drawn: clicking the
+        // wireframe edge selects the box, clicking its empty face does not.
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var cloud = graph.AddNode(2, "cloud", NodeKind.Model);
+        cloud.AddShape(BoxCorners(10f), "bounds").PickEdges = true;
+        var camera = CameraLookingAtOrigin();
+        var pixelScale = ViewportPicker.PixelScale(camera.FieldOfView, Height);
+        Ray RayAt(Vector2 s) => ViewportPicker.RayFromScreen(camera, s.X, s.Y, Width, Height);
+
+        var centre = ScreenOf(camera, Vector3.Zero);
+        ViewportPicker.Pick(graph, RayAt(centre), pixelWorldAtUnitDepth: pixelScale)
+            .Should().BeNull("the box's empty interior is not the handle");
+
+        var corner = ScreenOf(camera, new Vector3(10f, 10f, 10f));
+        ViewportPicker.Pick(graph, RayAt(corner), pixelWorldAtUnitDepth: pixelScale)!
+            .Node.Id.Should().Be(2ul, "a click on the wireframe edge picks the box");
+    }
+
+    [Fact]
+    public void Picker_WireframeHandleDoesNotSwallowGeometryInsideItsBox()
+    {
+        // A click through the box's empty face reaches the geometry visible there; only a
+        // click on the outline itself takes the box — and then in the normal depth order.
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var mountain = graph.AddNode(1, "mountain", NodeKind.Model);
+        mountain.AddShape(TriangleMesh(0f), "Body");
+        var cloud = graph.AddNode(2, "cloud", NodeKind.Model);
+        cloud.AddShape(BoxCorners(10f), "bounds").PickEdges = true;
+        var camera = CameraLookingAtOrigin();
+        var pixelScale = ViewportPicker.PixelScale(camera.FieldOfView, Height);
+
+        var centre = ScreenOf(camera, Vector3.Zero);
+        var centreRay = ViewportPicker.RayFromScreen(camera, centre.X, centre.Y, Width, Height);
+        ViewportPicker.Pick(graph, centreRay, pixelWorldAtUnitDepth: pixelScale)!
+            .Node.Id.Should().Be(1ul, "the mountain behind the box's empty face is picked, not the box");
+
+        var corner = ScreenOf(camera, new Vector3(10f, 10f, 10f));
+        var cornerRay = ViewportPicker.RayFromScreen(camera, corner.X, corner.Y, Width, Height);
+        ViewportPicker.Pick(graph, cornerRay, pixelWorldAtUnitDepth: pixelScale)!
+            .Node.Id.Should().Be(2ul, "the box's near edge is in front of the mountain and wins on its edge");
+    }
+
+    [Fact]
+    public void PickerArea_WireframeHandleTakesPartOnlyWhereItsOutlineIs()
+    {
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var mountain = graph.AddNode(1, "mountain", NodeKind.Model);
+        mountain.AddShape(TriangleMesh(0f), "Body");
+        var cloud = graph.AddNode(2, "cloud", NodeKind.Model);
+        cloud.AddShape(BoxCorners(10f), "bounds").PickEdges = true;
+        var camera = CameraLookingAtOrigin();
+
+        // A rectangle over the middle of the box face doesn't reach any edge: only the
+        // mountain inside is caught.
+        var centre = ScreenOf(camera, Vector3.Zero);
+        var middle = ViewportPicker.PickArea(graph, camera, (centre.X - 2f, centre.Y - 2f), (centre.X + 2f, centre.Y + 2f), Width, Height);
+        middle.Select(p => p.Node.Id).Should().Equal([1ul]);
+
+        // A rectangle over the whole box catches its edges too, nearest first: the box's
+        // near edge sits in front of the mountain.
+        float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+        for (int i = 0; i < 8; i++)
+        {
+            var s = ScreenOf(camera, new Vector3(
+                (i & 1) != 0 ? 10f : -10f, (i & 2) != 0 ? 10f : -10f, (i & 4) != 0 ? 10f : -10f));
+            minX = MathF.Min(minX, s.X); maxX = MathF.Max(maxX, s.X);
+            minY = MathF.Min(minY, s.Y); maxY = MathF.Max(maxY, s.Y);
+        }
+        var picks = ViewportPicker.PickArea(graph, camera, (minX - 2f, minY - 2f), (maxX + 2f, maxY + 2f), Width, Height);
+        picks.Select(p => p.Node.Id).Should().Equal([2ul, 1ul]);
     }
 
     [Fact]
@@ -1776,6 +1878,56 @@ public class ViewportSelectionTests
     }
 
     [Fact]
+    public void Session_ClickSelectsTheHoveredWireframeBoxEvenWhenThePointerJittersWhilePressed()
+    {
+        // A click commits what the pointer was over when the button went down: the pick is
+        // taken at the press through the same path hover uses. Holding the button lets a
+        // pixel of pointer jitter orbit the camera a hair (the orbit runs half a degree a
+        // pixel), so re-picking at the release would test the press point against a turned
+        // view and slip off the wireframe's narrow edge onto the geometry behind it.
+        var session = NewSelectionSession(out _, out _);
+        var sink = Sink(session);
+        var behind = session.Scene!.AddNode(2, "behind", NodeKind.Model);
+        behind.AddShape(new GlMesh
+        {
+            CpuPositions =
+            [
+                new System.Numerics.Vector3(-60f, -60f, -20f),
+                new System.Numerics.Vector3(60f, -60f, -20f),
+                new System.Numerics.Vector3(0f, 60f, -20f),
+            ],
+        }, "Body");
+        var cloud = session.Scene.AddNode(3, "cloud", NodeKind.Model);
+        var boundsMesh = new GlMesh
+        {
+            CpuPositions = Enumerable.Range(0, 8).Select(i => new System.Numerics.Vector3(
+                (i & 1) != 0 ? 5f : -5f,
+                (i & 2) != 0 ? 5f : -5f,
+                (i & 4) != 0 ? 55f : 45f)).ToArray(),
+        };
+        cloud.AddShape(boundsMesh, "bounds").PickEdges = true;
+
+        // Hover the middle of the box's near vertical wireframe edge (in front of the
+        // geometry behind it, its own face empty at the centre).
+        var edge = ScreenOf(session.Camera, new Vector3(5f, 0f, 55f));
+        sink.PointerMove(edge.X, edge.Y);
+        session.Update(0.016f, Width, Height);
+        session.Hovered?.Id.Should().Be(3ul, "the pointer is over the box's wireframe edge");
+
+        // Press, jitter the pointer two pixels while the button is held, then release —
+        // still within the click threshold, so this is a click, not an orbit drag.
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(edge.X + 2f, edge.Y);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        session.Selection!.Nodes.Should().Contain(3ul, "the click commits the box hover found");
+        session.Selection.Nodes.Should().NotContain(2ul, "the geometry behind the box is not what was clicked");
+        session.Dispose();
+    }
+
     public void Session_MarkerNodesPickOnlyWhileMarkersAreShown()
     {
         var session = NewSelectionSession(out _, out _);
@@ -1949,6 +2101,75 @@ public class ViewportSelectionTests
         selection.Remove(1ul);
         node.Shapes[0].Mesh.ShowOutline.Should().BeFalse();
         mistShape.Mesh.ShowOutline.Should().BeFalse();
+    }
+
+    [Fact]
+    public void SelectionSet_ModelCarryingAnEditorMarkerGetsNoOutline()
+    {
+        using var renderer = new GlRenderer();
+        var (graph, node) = AddTriangleNode(renderer, 1);
+        var marker = TriangleMesh(0f);
+        marker.IsEditorMarker = true;
+        node.AddShape(marker, "EditorMarker");
+        var selection = new SelectionSet(graph, new SelectionOptions());
+
+        selection.Add(1ul);
+
+        selection.IsSelected(1ul).Should().BeTrue();
+        node.Shapes[0].Mesh.ShowOutline.Should().BeFalse("a model with an editor marker in it gets no outline");
+        marker.ShowOutline.Should().BeFalse();
+
+        selection.Clear();
+        selection.Hovered = 1ul;
+        node.Shapes[0].Mesh.ShowOutline.Should().BeFalse("hovering such a model draws no outline either");
+        marker.ShowOutline.Should().BeFalse();
+
+        ViewportPicker.Pick(graph, new Ray(new Vector3(0f, 0f, 100f), -Vector3.UnitZ))
+            .Should().NotBeNull("the model's shapes are still pickable");
+    }
+
+    [Fact]
+    public void SelectionSet_TriggerBoxGetsHoverAndSelectionOutline()
+    {
+        // A trigger box is the reference's own XPRM primitive, not an editor-marker pick
+        // handle: it shares the editor-markers draw gate but still outlines on hover and
+        // selection like any other object.
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var node = graph.AddNode(1, "TriggerBox trigger", NodeKind.Marker);
+        var trigger = TriangleMesh(0f);
+        trigger.IsEditorMarker = true;
+        trigger.IsTriggerBox = true;
+        node.AddShape(trigger, "trigger");
+        var selection = new SelectionSet(graph, new SelectionOptions());
+
+        selection.Hovered = 1ul;
+        trigger.ShowOutline.Should().BeTrue("hovering a trigger box outlines it");
+
+        selection.Hovered = null;
+        trigger.ShowOutline.Should().BeFalse();
+
+        selection.Add(1ul);
+        trigger.ShowOutline.Should().BeTrue("selecting a trigger box outlines it");
+    }
+
+    [Fact]
+    public void SelectionSet_MarkerOnlyNodeStaysSelectableWithoutAnOutline()
+    {
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var node = graph.AddNode(1, "marker");
+        var marker = TriangleMesh(0f);
+        marker.IsEditorMarker = true;
+        node.AddShape(marker, "marker");
+        var selection = new SelectionSet(graph, new SelectionOptions());
+
+        selection.Add(1ul);
+
+        selection.IsSelected(1ul).Should().BeTrue();
+        marker.ShowOutline.Should().BeFalse("a marker gizmo has no surface to outline");
+        ViewportPicker.Pick(graph, new Ray(new Vector3(0f, 0f, 100f), -Vector3.UnitZ))
+            .Should().NotBeNull("the marker itself is still picked through");
     }
 
     [Fact]

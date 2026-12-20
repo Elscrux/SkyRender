@@ -1004,12 +1004,30 @@ public class GlRenderer : IDisposable
     }
 
     /// <summary>Draws each segment <paramref name="widthPixels"/> wide. Line pass only.
+    /// Always on top: the overlay pass turns the depth test off, so the lines draw over
+    /// everything in the scene.
     /// <para>When the context rejects wide lines (a forward-compatible core context such as the
     /// offscreen renderer's), each segment is instead expanded on the CPU into a screen-aligned
     /// quad <paramref name="widthPixels"/> wide, emitted directly in NDC with identity
     /// view/projection. Without this the overlay silently draws at 1 px, which vanishes in a
     /// scaled-down thumbnail.</para></summary>
-    public void DrawOverlayLines(List<OverlayLineSegment> lines, float widthPixels, in OverlayContext ctx)
+    public void DrawOverlayLines(List<OverlayLineSegment> lines, float widthPixels, in OverlayContext ctx) =>
+        DrawOverlayLines(lines, widthPixels, ctx, depthTested: false);
+
+    /// <summary>As <see cref="DrawOverlayLines"/>, but depth-tested against the scene's own
+    /// depth buffer: segments behind already-drawn geometry are hidden, so the lines take part
+    /// in the scene's natural visibility order instead of drawing over everything. The
+    /// width &gt; 1 px quad expansion carries each endpoint's projected depth (not the
+    /// always-on-top path's pinned z=0), so wide lines depth-test correctly too. Lines never
+    /// write depth, and the depth state is restored before returning. Valid inside
+    /// <see cref="IRenderOverlay.Draw"/> — and only while the scene's depth buffer is still
+    /// intact: an overlay registered before this one that clears depth (the debug overlay's
+    /// gizmo surface pass does) leaves nothing to test against, so register a depth-tested
+    /// overlay ahead of it in <see cref="Overlays"/>.</summary>
+    public void DrawOverlayLinesDepthTested(List<OverlayLineSegment> lines, float widthPixels, in OverlayContext ctx) =>
+        DrawOverlayLines(lines, widthPixels, ctx, depthTested: true);
+
+    private void DrawOverlayLines(List<OverlayLineSegment> lines, float widthPixels, in OverlayContext ctx, bool depthTested)
     {
         if (lines.Count == 0 || _lineScratch == null) return;
         var buf = _lineScratch;
@@ -1026,6 +1044,16 @@ public class GlRenderer : IDisposable
         BindVao(_debugVao);
         GL.BindBuffer(BufferTarget.ArrayBuffer, _debugVbo);
 
+        bool depthWasEnabled = GL.IsEnabled(EnableCap.DepthTest);
+        bool depthMaskWasEnabled = GL.GetBoolean(GetPName.DepthWritemask);
+        if (depthTested)
+        {
+            // Test against the scene's depth buffer (the overlay pass switches the test off
+            // for the always-on-top overlays); the lines themselves never write depth.
+            GL.Enable(EnableCap.DepthTest);
+            GL.DepthMask(false);
+        }
+
         // Wide GL lines are not trustworthy: a core-profile driver may accept glLineWidth > 1
         // without error yet still clamp the draw to 1 px (the spec only guarantees 1.0), which
         // left the gizmo's shafts and circles hairline-thin on such drivers. Any requested
@@ -1033,37 +1061,45 @@ public class GlRenderer : IDisposable
         if (widthPixels > 1f)
         {
             var viewProj = ctx.View * ctx.Projection;
-            DrawOverlayLinesAsQuads(lines, buf, widthPixels, ref viewProj, ctx.ViewportWidth, ctx.ViewportHeight);
-            return;
+            DrawOverlayLinesAsQuads(lines, buf, widthPixels, ref viewProj, ctx.ViewportWidth, ctx.ViewportHeight, depthTested);
         }
-
-        GL.LineWidth(widthPixels);
-        for (int i = 0; i < lines.Count; i++)
+        else
         {
-            var seg = lines[i];
-            var a = seg.A * ModelScale;
-            var b = seg.B * ModelScale;
+            GL.LineWidth(widthPixels);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var seg = lines[i];
+                var a = seg.A * ModelScale;
+                var b = seg.B * ModelScale;
 
-            buf[0] = a.X; buf[1] = a.Y; buf[2] = a.Z; buf[3] = 0f; buf[4] = 0f; buf[5] = 0f;
-            buf[6] = b.X; buf[7] = b.Y; buf[8] = b.Z; buf[9] = 0f; buf[10] = 0f; buf[11] = 0f;
+                buf[0] = a.X; buf[1] = a.Y; buf[2] = a.Z; buf[3] = 0f; buf[4] = 0f; buf[5] = 0f;
+                buf[6] = b.X; buf[7] = b.Y; buf[8] = b.Z; buf[9] = 0f; buf[10] = 0f; buf[11] = 0f;
 
-            _debugShader!.SetVector3("u_color", seg.Color.X, seg.Color.Y, seg.Color.Z);
-            GL.BufferData(BufferTarget.ArrayBuffer, 12 * sizeof(float), buf, BufferUsageHint.DynamicDraw);
-            GL.DrawArrays(PrimitiveType.Lines, 0, 2);
+                _debugShader!.SetVector3("u_color", seg.Color.X, seg.Color.Y, seg.Color.Z);
+                GL.BufferData(BufferTarget.ArrayBuffer, 12 * sizeof(float), buf, BufferUsageHint.DynamicDraw);
+                GL.DrawArrays(PrimitiveType.Lines, 0, 2);
+            }
         }
 
+        if (depthTested)
+        {
+            GL.DepthMask(depthMaskWasEnabled);
+            if (!depthWasEnabled) GL.Disable(EnableCap.DepthTest);
+        }
         BindVao(0);
     }
     private float[]? _lineScratch;
 
     /// <summary>Quad fallback for <see cref="DrawOverlayLines"/>: projects both endpoints to NDC,
     /// offsets them by half of <paramref name="widthPixels"/> perpendicular to the segment in pixel
-    /// space, and draws two triangles with identity view/projection (restored afterwards). Z is
-    /// pinned to 0 -- depth test is off for the overlay pass, and this keeps the quad inside the
-    /// near/far clip range. Segments with an endpoint behind the camera (w &lt;= 0) are skipped;
-    /// that only happens with the camera inside the mesh.</summary>
+    /// space, and draws two triangles with identity view/projection (restored afterwards). For a
+    /// depth-tested draw each vertex carries its endpoint's projected depth so the quad tests
+    /// against the scene exactly where the 3D line would; the always-on-top path pins z to 0 --
+    /// depth test is off for it, and z=0 keeps the quad inside the near/far clip range. Segments
+    /// with an endpoint behind the camera (w &lt;= 0) are skipped; that only happens with the
+    /// camera inside the mesh.</summary>
     private void DrawOverlayLinesAsQuads(List<OverlayLineSegment> lines, float[] buf, float widthPixels,
-        ref Matrix4 viewProj, int viewportWidth, int viewportHeight)
+        ref Matrix4 viewProj, int viewportWidth, int viewportHeight, bool depthTested)
     {
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
 
@@ -1101,14 +1137,16 @@ public class GlRenderer : IDisposable
             }
 
             var p0 = na + off; var p1 = na - off; var p2 = nb + off; var p3 = nb - off;
+            float za = depthTested ? ca.Z / ca.W : 0f;
+            float zb = depthTested ? cb.Z / cb.W : 0f;
             int k = 0;
-            void Put(Vector2 p)
+            void Put(Vector2 p, float z)
             {
-                buf[k++] = p.X; buf[k++] = p.Y; buf[k++] = 0f;
+                buf[k++] = p.X; buf[k++] = p.Y; buf[k++] = z;
                 buf[k++] = 0f; buf[k++] = 0f; buf[k++] = 0f;
             }
-            Put(p0); Put(p1); Put(p2);
-            Put(p2); Put(p1); Put(p3);
+            Put(p0, za); Put(p1, za); Put(p2, zb);
+            Put(p2, zb); Put(p1, za); Put(p3, zb);
 
             _debugShader.SetVector3("u_color", seg.Color.X, seg.Color.Y, seg.Color.Z);
             GL.BufferData(BufferTarget.ArrayBuffer, 36 * sizeof(float), buf, BufferUsageHint.DynamicDraw);

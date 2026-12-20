@@ -326,6 +326,14 @@ public class GlMesh : IDisposable
     /// purpose: the handle a click selects the reference through.</summary>
     public bool IsEditorMarker { get; set; }
 
+    /// <summary>A trigger box: a reference's XPRM primitive drawn as its editor box (and
+    /// sized by the node's <see cref="SceneNode.Bounds"/>). It draws and picks behind the
+    /// editor-markers toggle like a marker (<see cref="IsEditorMarker"/>), but unlike an
+    /// editor-marker pick handle it is an object in its own right, so the selection
+    /// highlights it — a node carrying only trigger boxes keeps its hover and selection
+    /// outline.</summary>
+    public bool IsTriggerBox { get; set; }
+
     /// <summary>A shape of a reference the game would not enable at start (the initially
     /// disabled flag, or an enable-parent chain that resolves disabled). The renderer draws
     /// it only while <see cref="GlRenderer.ShowDisabledRefs"/> is on (the viewport's view

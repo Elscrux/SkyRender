@@ -329,10 +329,12 @@ internal sealed class GlScene : IDisposable
     private void AddModel(PlacedModel placed, PreparedModel model, int modelIndex)
     {
         var transform = ReferencePlacement.ModelTransform(placed.Position, placed.Rotation, placed.Scale, model.Root);
-        // The pick rule: in a tree that carries an EditorMarker (the Creation Kit's pick
-        // handle), the effect-shader shapes (mist, fog, glow — often cell-spanning) must
-        // not disturb selection; clicks select the reference through its marker instead.
-        var hasEditorMarker = model.Shapes.Any(b => EditorMarkerPickRule.IsEditorMarkerShape(b.ShapeName));
+        // The pick rule: the effect-shader shapes (mist, fog, clouds, glow — often
+        // cell-spanning) are never pickable; clicks pass through them to the model's
+        // lighting shapes, its EditorMarker pick handle, or whatever else lies behind —
+        // except on a marker-flagged reference (XMarker, XMarkerHeading, flow markers,
+        // ...), whose whole model, effect-shader visuals included, is the marker gizmo
+        // and stays pickable with the editor-markers toggle.
         var shapes = new List<(GlMesh Mesh, string ShapeName, bool Pickable, NifMeshBuilder.BuiltMesh Built)>();
         foreach (var b in model.Shapes)
         {
@@ -379,8 +381,7 @@ internal sealed class GlScene : IDisposable
             _renderer.AddMesh(mesh);
             _modelMeshes.Add(mesh);
             shapes.Add((mesh, b.ShapeName,
-                EditorMarkerPickRule.IsPickable(b.ShapeName, b.HasEffectShader,
-                    hasEditorMarker), b));
+                EditorMarkerPickRule.IsPickable(b.ShapeName, b.HasEffectShader, placed.IsMarker), b));
             MeshCount++;
         }
 
@@ -402,29 +403,42 @@ internal sealed class GlScene : IDisposable
             // host's PlayAnimation call) decides whether one plays.
             node.SetAnimations(model.Clips);
             if (_playNifAnimations) node.PlayAnimation(model.Clips.FirstOrDefault()?.Name);
-            // A reference that draws nothing but effect shaders (mist, fog, glow) has no
-            // pickable shape left: draw a translucent bounds box around the model as its
-            // pick handle, the same editor-visual treatment as the marker gizmos. Visible
-            // and pickable with the marker toggle, so the reference stays selectable.
-            if (shapes.All(s => !s.Pickable))
+            // A reference that draws nothing but effect shaders (mist, fog, clouds, glow)
+            // has no pickable shape left: give it a bounds box around the model as its pick
+            // handle, the same editor-visual treatment as the marker gizmos. The box is
+            // drawn as a depth-tested wireframe outline by EffectBoundsOverlay (edges,
+            // thicker corners) — never as filled faces, which would tint the whole view on
+            // a cell-spanning cloud. Picking matches the drawing: PickEdges makes only the
+            // box's wireframe edges clickable (a few pixels wide), so a click through the
+            // box's empty interior goes to whatever geometry is visible there, in the same
+            // depth order — the box never swallows clicks on the model inside it.
+            // Marker-flagged references (XMarker, XMarkerHeading, flow markers, idle
+            // markers, ...) never get one: their model is the marker gizmo and its shapes
+            // are pickable editor markers (above), so a box around them would just be an
+            // outline over the marker.
+            if (!placed.IsMarker && shapes.All(s => !s.Pickable))
             {
-                var box = EffectBoundsBox(model.Shapes, transform);
+                var box = EffectBoundsBox(model.Shapes);
                 if (box is { } boundsMesh)
                 {
                     if (placed.InitiallyDisabled) boundsMesh.IsInitiallyDisabled = true;
-                    _renderer.AddMesh(boundsMesh);
-                    _modelMeshes.Add(boundsMesh);
-                    node.AddShape(boundsMesh, "bounds").Pickable = true;
+                    var boundsShape = node.AddShape(boundsMesh, "bounds");
+                    boundsShape.Pickable = true;
+                    boundsShape.PickEdges = true;
                     MeshCount++;
                 }
             }
         }
     }
 
-    /// <summary>A translucent box around everything a model draws (its shapes' CPU bounds in
-    /// model-root space, the same space the shapes' vertices live in), in the editor's
-    /// pick-handle style. Null when the shapes carry no CPU geometry to bound.</summary>
-    private static GlMesh? EffectBoundsBox(IReadOnlyList<NifMeshBuilder.BuiltMesh> shapes, OpenTK.Mathematics.Matrix4 transform)
+    /// <summary>The bounds box around everything a model draws (its shapes' CPU bounds in
+    /// model-root space, the same space the shapes' vertices live in), with its geometry
+    /// centred on the model's bounds so it moves with the node like any other shape.
+    /// CPU-only — the renderer never draws it; EffectBoundsOverlay draws the box's outline
+    /// and the shape's PickEdges makes that outline (its edges) the clickable handle, so
+    /// the box's interior stays transparent to picks. Null when the shapes carry no CPU
+    /// geometry to bound.</summary>
+    private static GlMesh? EffectBoundsBox(IReadOnlyList<NifMeshBuilder.BuiltMesh> shapes)
     {
         var min = new OpenTK.Mathematics.Vector3(float.MaxValue);
         var max = new OpenTK.Mathematics.Vector3(float.MinValue);
@@ -441,21 +455,17 @@ internal sealed class GlScene : IDisposable
         if (!any) return null;
         var center = (min + max) / 2f;
         var halfExtents = OpenTK.Mathematics.Vector3.ComponentMax(max - center, new OpenTK.Mathematics.Vector3(1f));
-        var mesh = BoxMesh(new System.Numerics.Vector3(halfExtents.X, halfExtents.Y, halfExtents.Z),
-            Enumerable.Repeat(new System.Numerics.Vector4(0.3f, 0.9f, 1f, 1f), 24).ToArray());
-        mesh.DiffuseEnabled = false;
-        mesh.HasVertexColors = true;
-        mesh.HasAlphaBlend = true;
-        mesh.MaterialAlpha = 0.25f;
-        mesh.IsDoubleSided = true;
-        mesh.HasEmissive = true;
-        mesh.EmissiveColor = new System.Numerics.Vector3(0.3f, 0.9f, 1f);
-        mesh.EmissiveMultiple = 1f;
-        mesh.IsEditorMarker = true;
-        // The box's vertices are in model-root space like the shapes'; the centre offset
-        // applies in root space (row-vector order: translate first, then the placement).
-        mesh.ModelTransform = OpenTK.Mathematics.Matrix4.CreateTranslation(center) * transform;
-        return mesh;
+        var (positions, _, indices) = SkyRender.Viewport.Editing.BoxMeshGeometry.CreateGeometry(
+            new System.Numerics.Vector3(halfExtents.X, halfExtents.Y, halfExtents.Z));
+        var offset = new System.Numerics.Vector3(center.X, center.Y, center.Z);
+        for (int i = 0; i < positions.Length; i++) positions[i] += offset;
+        return new GlMesh
+        {
+            CpuPositions = positions,
+            CpuIndices = indices,
+            IsEditorMarker = true,
+            HostData = EffectBoundsOverlay.BoundsTag,
+        };
     }
 
     /// <summary>Installs one placed editor marker (a marker-flagged reference: COCMarkerHeading,
@@ -529,6 +539,9 @@ internal sealed class GlScene : IDisposable
         mesh.EmissiveColor = trigger.Color;
         mesh.EmissiveMultiple = 1f;
         mesh.IsEditorMarker = true;
+        // A trigger box is the reference's own primitive, not marker geometry: the
+        // selection outlines it (markers and pick handles get no outline).
+        mesh.IsTriggerBox = true;
         return mesh;
     }
 

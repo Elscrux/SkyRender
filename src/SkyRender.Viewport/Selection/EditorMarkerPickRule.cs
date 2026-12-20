@@ -2,12 +2,12 @@ namespace SkyRender.Viewport.Selection;
 
 /// <summary>
 /// The pick rule for a model's effect-shader shapes and its editor marker. Creation Kit
-/// models that carry an <c>EditorMarker</c> BSTriShape (the editor's pick handle for the
-/// reference) also tend to carry BSEffectShaderProperty shapes — mist, fog, glow — that can
-/// span very large areas and would otherwise swallow every click and rubber band around
-/// them. The rule: effect-shader shapes are never pickable (they keep rendering; the
-/// reference is selected through its editor marker, its solid shapes, or — for a reference
-/// that draws nothing but effect shaders — the bounds box the installer draws around it).
+/// models carry BSEffectShaderProperty shapes — mist, fog, clouds, glow — that can span
+/// very large areas and would otherwise swallow every click and rubber band around them.
+/// The rule: effect-shader shapes are never pickable (they keep rendering; the reference is
+/// selected through its lighting-shader shapes, its EditorMarker pick handle, or — for a
+/// reference that draws nothing but effect shaders — the bounds box the installer draws
+/// around it).
 /// </summary>
 public static class EditorMarkerPickRule
 {
@@ -18,11 +18,17 @@ public static class EditorMarkerPickRule
     public static bool IsEditorMarkerShape(string shapeName) =>
         shapeName.StartsWith(MarkerPrefix, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Whether a shape of a model may be picked: anything but an effect-shader
-    /// shape (mist, fog, glow — cell-spanning visuals that swallow every click around
-    /// them) — unless the model has no editor marker at all (then its effect shapes are
-    /// all it draws and they must stay pickable), or the shape is the editor marker
-    /// itself (the pick handle, which carries an effect shader of its own).</summary>
-    public static bool IsPickable(string shapeName, bool hasEffectShader, bool treeHasEditorMarker) =>
-        !hasEffectShader || !treeHasEditorMarker || IsEditorMarkerShape(shapeName);
+    /// <summary>Whether a shape of a model may be picked: never an effect-shader shape
+    /// (<c>BSEffectShaderProperty</c>: mist, fog, glow — cell-spanning visuals that would
+    /// swallow every click around them) — unless it is the Creation Kit's editor marker
+    /// itself (the pick handle, which carries an effect shader of its own and is picked
+    /// only while the editor-markers toggle is on) or a marker-flagged reference
+    /// (<paramref name="markerReference"/>: XMarker, XMarkerHeading, flow markers — the
+    /// whole model is the marker gizmo, its effect-shader visuals included, and it is
+    /// picked when the editor-markers toggle is on). Everything else — the model's
+    /// lighting-shader shapes and shapes without a shader property — stays pickable. A
+    /// regular model that draws only effect shapes has no pickable shape at all and is
+    /// selected through the bounds box the installer draws around it instead.</summary>
+    public static bool IsPickable(string shapeName, bool hasEffectShader, bool markerReference = false) =>
+        markerReference || !hasEffectShader || IsEditorMarkerShape(shapeName);
 }

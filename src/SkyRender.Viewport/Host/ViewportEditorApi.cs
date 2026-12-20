@@ -291,7 +291,8 @@ public sealed class ViewportEditorApi
         reference = default;
         if (_session.Scene is not { } scene) return false;
         var ray = ViewportPicker.RayFromScreen(_session.Camera, x, y, _session.ViewportWidth, _session.ViewportHeight);
-        if (ViewportPicker.Pick(scene, ray) is not { } pick) return false;
+        var pixelScale = ViewportPicker.PixelScale(_session.Camera.FieldOfView, _session.ViewportHeight);
+        if (ViewportPicker.Pick(scene, ray, pixelWorldAtUnitDepth: pixelScale) is not { } pick) return false;
         if (ReferenceOf(pick.Node.Id) is not { } key) return false;
         reference = key;
         return true;

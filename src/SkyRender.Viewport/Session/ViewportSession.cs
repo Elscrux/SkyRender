@@ -151,8 +151,12 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     private readonly ViewportNavigation _navigation = new();
     private SelectionOptions _selectionOptions;
     private Func<SceneNode, bool>? _pickFilter;
-    // A click in flight: pressed, waiting for the release to decide pick vs drag.
-    private (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers)? _pendingSelect;
+    // A click in flight: pressed, waiting for the release to decide pick vs drag. The pick
+    // is taken at the press through the same path hover uses (PickAt), so a click commits
+    // what was hovered: holding the button down lets the pointer jitter by a pixel or two,
+    // which orbits the camera a hair, and re-picking at the release would test the press
+    // point against a turned view and land on something else.
+    private (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers, ViewportPick? Pick)? _pendingSelect;
     private float _pendingSelectTravel;
     private bool _areaSelecting;
     private (float X, float Y) _areaStart;
@@ -1139,12 +1143,13 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
                 var travel = MathF.Abs(state.MouseX - pending.X) + MathF.Abs(state.MouseY - pending.Y);
                 if (travel <= _selectionOptions.ClickThresholdPx &&
                     _pendingSelectTravel <= _selectionOptions.ClickThresholdPx * 4f)
-                    CommitPick(selection, pending, viewportWidth, viewportHeight);
+                    CommitPick(selection, pending);
             }
         }
         else if (_triggers.Contains(ViewportAction.Select))
         {
-            _pendingSelect = (PendingButton(Input, ViewportAction.Select), state.MouseX, state.MouseY, state.Modifiers);
+            _pendingSelect = (PendingButton(Input, ViewportAction.Select), state.MouseX, state.MouseY, state.Modifiers,
+                PickAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight));
             _pendingSelectTravel = 0f;
         }
 
@@ -1162,11 +1167,11 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             if (travel <= _selectionOptions.ClickThresholdPx)
             {
                 // A Ctrl+click: the area action owns the button, so the click arrives here.
-                // Pick the one object under the cursor (triangle-precise) and toggle it —
-                // the sphere-overlap area test would grab every shape whose bounds cover
-                // the point.
-                var pick = ViewportPicker.Pick(Scene!, RayAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
-                if (pick is { } hit) selection.Toggle(hit.Node.Id);
+                // Pick the one object under the cursor (triangle-precise, the same pick
+                // hover uses) and toggle it — the sphere-overlap area test would grab every
+                // shape whose bounds cover the point.
+                if (PickAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight) is { } hit)
+                    selection.Toggle(hit.Node.Id);
             }
             else
             {
@@ -1201,10 +1206,17 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             (state.MouseDX != 0 || state.MouseDY != 0 || _hovered is null && !_hoverChecked))
         {
             _hoverChecked = true;
-            var pick = ViewportPicker.Pick(Scene!, RayAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
-            SetHovered(pick?.Node);
+            SetHovered(PickAt(state.MouseX, state.MouseY, viewportWidth, viewportHeight)?.Node);
         }
     }
+
+    /// <summary>The single pick a pointer position performs: the viewport's pick filter and
+    /// view toggles, and the camera's pixel scale for edge-picked wireframe handles. Hover,
+    /// click-to-select (which takes the pick at the press and commits it on release) and
+    /// Ctrl+click all go through here, so what hovers is exactly what a click selects.</summary>
+    private ViewportPick? PickAt(float x, float y, int viewportWidth, int viewportHeight) =>
+        ViewportPicker.Pick(Scene!, RayAt(x, y, viewportWidth, viewportHeight), _pickFilter,
+            Options.ShowEditorMarkers, Options.ShowDisabledRefs, PixelScaleAt(viewportHeight));
 
     /// <summary>The rubber-band rectangle as four overlay lines, unprojected to a plane at
     /// the pivot's distance so it sits in the scene (the debug-draw feature draws it).</summary>
@@ -1232,11 +1244,12 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     }
 
     private void CommitPick(SelectionSet selection,
-        (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers) pending,
-        int viewportWidth, int viewportHeight)
+        (ViewportMouseButton Button, float X, float Y, ViewportModifiers Modifiers, ViewportPick? Pick) pending)
     {
-        var pick = ViewportPicker.Pick(Scene!, RayAt(pending.X, pending.Y, viewportWidth, viewportHeight), _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
-        if (pick is { } hit)
+        // The pick was taken at the press by PickAt — the same call hover makes — so the
+        // click commits what the pointer was over when the button went down, not whatever a
+        // (possibly orbited-while-held) view would return at the release.
+        if (pending.Pick is { } hit)
         {
             if ((pending.Modifiers & ViewportModifiers.Control) != 0) selection.Toggle(hit.Node.Id);
             else selection.Replace([hit.Node.Id]);
@@ -1260,6 +1273,11 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
     private Ray RayAt(float x, float y, int width, int height) =>
         ViewportPicker.RayFromScreen(Camera, x, y, width, height);
+
+    /// <summary>The camera's world-per-pixel-per-depth factor, so the picker's edge-picked
+    /// wireframe handles get a click tolerance in screen pixels.</summary>
+    private float PixelScaleAt(int viewportHeight) =>
+        ViewportPicker.PixelScale(Camera.FieldOfView, viewportHeight);
 
     private static ViewportMouseButton PendingButton(InputMap input, ViewportAction action)
     {

@@ -264,7 +264,7 @@ public sealed class SceneNode
 
 /// <summary>One mesh a node draws, with its subshape label (the model's shape name) when known.
 /// <see cref="Pickable"/> marks shapes the selection feature must ignore (an effect-shader
-/// mist next to the model's EditorMarker pick handle, say) while the shape keeps rendering.</summary>
+/// mist, say) while the shape keeps rendering.</summary>
 public sealed class SceneShape
 {
     private Matrix4? _animationDelta;
@@ -288,9 +288,22 @@ public sealed class SceneShape
 
     /// <summary>Whether picking and hover may hit this shape. False for shapes that render
     /// but must not disturb selection — the installer sets this on a model's effect-shader
-    /// shapes when the model carries an EditorMarker pick handle. The selection highlight
-    /// applies only to pickable shapes, so selecting via the marker doesn't outline the mist.</summary>
+    /// shapes (<c>BSEffectShaderProperty</c>: mist, fog, glow). The selection highlight
+    /// applies only to pickable shapes, so selecting a reference doesn't outline its effect
+    /// geometry; and a node carrying any editor-marker mesh (<see cref="GlMesh.IsEditorMarker"/>)
+    /// gets no outline at all — the marker is its pick handle, not its surface (a trigger
+    /// box, <see cref="GlMesh.IsTriggerBox"/>, is the reference's own primitive and still
+    /// outlines).</summary>
     public bool Pickable { get; set; } = true;
+
+    /// <summary>Whether this shape is picked as a wireframe outline instead of by its
+    /// triangles: a ray hits it only near one of its box edges — the twelve edges of its CPU
+    /// bounds, within <see cref="ViewportPicker.EdgePickTolerancePx"/> screen pixels — and an
+    /// area pick when a projected edge overlaps the rectangle. A bounds box's empty interior
+    /// therefore never swallows clicks on the geometry inside or behind the box face: the
+    /// box is clickable exactly where its outline is drawn, in the same depth order as
+    /// everything else.</summary>
+    public bool PickEdges { get; set; }
 
     /// <summary>Sets this shape's animation delta — the matrix an animation player composes
     /// in front of the node's transform (the movement of the NIF nodes this shape hangs

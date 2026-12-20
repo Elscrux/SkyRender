@@ -7,8 +7,12 @@ public sealed record SelectionChangedEventArgs(IReadOnlyCollection<ulong> Added,
 
 /// <summary>The session's selection state: which scene nodes are selected, which one the
 /// pointer hovers, and the highlight write-through to the renderer's outline pass
-/// (silhouette rims, not wireframes). Selection is node-level; a node's every shape
-/// outlines.</summary>
+/// (silhouette rims, not wireframes). Selection is node-level; a node's pickable shapes
+/// outline, unless the node carries any editor-marker mesh (a NIF EditorMarker pick
+/// handle, a marker gizmo, a marker reference's model, an effect bounds box) — those
+/// models stay selectable through their marker but get no outline at all. A trigger box
+/// is the exception among the editor-gated meshes: it is the reference's own primitive,
+/// so it outlines like any other object.</summary>
 public sealed class SelectionSet
 {
     private readonly SceneGraph _graph;
@@ -99,25 +103,25 @@ public sealed class SelectionSet
     private void SetHover(ulong? id)
     {
         if (_hovered == id) return;
-        if (_hovered is { } previous)
-            foreach (var shape in PickableShapesOf(previous))
-                if (!_selected.Contains(previous) && _hoverHighlighted.Remove(shape.Mesh))
+        if (_hovered is { } previous && !_selected.Contains(previous))
+            foreach (var shape in ShapesOf(previous))
+                if (_hoverHighlighted.Remove(shape.Mesh))
                     Restore(shape.Mesh);
         _hovered = id;
         if (id is { } current && !_selected.Contains(current))
-            foreach (var shape in PickableShapesOf(current))
+            foreach (var shape in OutlineShapesOf(current))
                 if (ApplyHighlight(shape.Mesh, _options.HoverColor))
                     _hoverHighlighted.Add(shape.Mesh);
     }
 
     private void HighlightNode(ulong id, Vector3 color)
     {
-        foreach (var shape in PickableShapesOf(id)) ApplyHighlight(shape.Mesh, color);
+        foreach (var shape in OutlineShapesOf(id)) ApplyHighlight(shape.Mesh, color);
     }
 
     private void UnhighlightNode(ulong id)
     {
-        foreach (var shape in PickableShapesOf(id))
+        foreach (var shape in ShapesOf(id))
         {
             _hoverHighlighted.Remove(shape.Mesh);
             Restore(shape.Mesh);
@@ -151,11 +155,22 @@ public sealed class SelectionSet
     private IEnumerable<SceneShape> ShapesOf(ulong id) =>
         _graph.Find(id)?.Shapes ?? [];
 
-    /// <summary>The node's pickable shapes only: the highlight outlines what can be picked,
-    /// so selecting a reference through its editor marker doesn't outline its cell-spanning
-    /// mist shapes with it.</summary>
-    private IEnumerable<SceneShape> PickableShapesOf(ulong id) =>
-        ShapesOf(id).Where(s => s.Pickable);
+    /// <summary>The node's outlined shapes: none when the node carries editor-marker
+    /// geometry (<see cref="GlMesh.IsEditorMarker"/> — a NIF EditorMarker pick handle, a
+    /// marker gizmo, a marker reference's model, an effect bounds box). Those models are
+    /// selected through their marker, and a model with an editor marker in it gets no
+    /// selection outline at all — the marker is an editor handle, not the reference's
+    /// surface, and outlining the rest of such a model reads as a selection the marker
+    /// doesn't own. A trigger box (<see cref="GlMesh.IsTriggerBox"/>) is not marker
+    /// geometry: it is the reference's own primitive and outlines like any object, even
+    /// though it shares the editor-markers draw gate. Otherwise the node's pickable shapes
+    /// outline (the highlight outlines what can be picked, so a reference's non-pickable
+    /// effect shapes — cell-spanning mist — stay unoutlined).</summary>
+    private IEnumerable<SceneShape> OutlineShapesOf(ulong id)
+    {
+        var shapes = ShapesOf(id);
+        return shapes.Any(s => s.Mesh.IsEditorMarker && !s.Mesh.IsTriggerBox) ? [] : shapes.Where(s => s.Pickable);
+    }
 
     private void OnNodeChanged(NodeChangedEventArgs args)
     {
