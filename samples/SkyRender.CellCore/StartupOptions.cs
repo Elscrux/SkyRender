@@ -58,6 +58,7 @@ namespace SkyRender.CellDemo;
 /// --radius N            the streaming radius in grid cells (default 2: a 5×5 Neighbourhood)
 /// --show-disabled       start with the initially disabled references shown (the viewport's
 ///                       ShowDisabledRefs view option; N toggles it at runtime)
+/// --navmesh             start with the navmesh overlay shown (Shift+N toggles it at runtime)
 /// --flicker N           after the scene settles, diff N consecutive frames pixel-by-pixel and
 ///                       log each frame's renderer state; a static scene must not change
 /// </code>
@@ -104,6 +105,7 @@ internal sealed class StartupOptions
     public bool Stream { get; private set; }
     public int StreamRadius { get; private set; } = 2;
     public bool TileNoGrass { get; private set; }
+    public bool Navmesh { get; private set; }
 
     /// <summary>--flicker N: after the scene settles, capture N frames and log, per frame, a
     /// pixel diff against the previous frame plus the renderer's draw state. A static scene must
@@ -138,6 +140,7 @@ internal sealed class StartupOptions
                 case "--hour": o.Hour = float.Parse(Next(), inv); break;
                 case "--live-lod": o.Lod = true; o.LiveLod = true; break;
                 case "--ring": o.Ring = true; break;
+                case "--navmesh": o.Navmesh = true; break;
                 case "--eye":
                     var e = Next().Split(',');
                     o.Eye = new System.Numerics.Vector3(float.Parse(e[0], inv), float.Parse(e[1], inv), float.Parse(e[2], inv));

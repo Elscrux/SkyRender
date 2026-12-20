@@ -48,6 +48,12 @@ public sealed record ViewOptions
     /// action flips it.</summary>
     public bool ShowWater { get; init; } = true;
 
+    /// <summary>Draw the loaded navmeshes as an editor overlay (triangles, edges, vertices)
+    /// and allow navmesh editing interactions. Default false — the game-accurate view. The
+    /// session's <see cref="ViewportAction.ToggleNavmesh"/> action flips it; entering navmesh
+    /// edit mode turns it on.</summary>
+    public bool ShowNavmesh { get; init; }
+
     /// <summary>Draw the instanced grass (the cell's near-field grass meshes). Default true
     /// — the game-accurate view. The session's <see cref="ViewportAction.ToggleGrass"/>
     /// action flips it.</summary>

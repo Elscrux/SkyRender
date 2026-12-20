@@ -1,4 +1,6 @@
 using SkyRender;
+using SkyRender.Viewport.Host;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
 
@@ -132,6 +134,33 @@ public sealed class AddNodesEdit : IViewportEdit
             session.Scene!.RestoreNode(captured.Node);
         }
     }
+}
+
+/// <summary>A navmesh geometry edit (move vertices, delete/split/create/duplicate/extrude
+/// triangles, weld/remove vertices, toggle flags): the edited navmesh's full geometry before
+/// and after. Undo/redo restore the document and raise the navmesh-changed event, so the host
+/// syncs its NAVM record through the same path a fresh edit takes. Views don't reference scene
+/// nodes, so <see cref="AffectedNodes"/> is empty.</summary>
+public sealed class NavmeshEdit : IViewportEdit
+{
+    private readonly RecordKey _key;
+    private readonly NavmeshState _before;
+    private readonly NavmeshState _after;
+    private readonly string _label;
+
+    public NavmeshEdit(RecordKey key, NavmeshState before, NavmeshState after, string label)
+    {
+        _key = key;
+        _before = before;
+        _after = after;
+        _label = label;
+    }
+
+    public string Label => _label;
+
+    public void Undo(ViewportSession session) => session.NavmeshEditor.ApplyEditState(_before);
+
+    public void Redo(ViewportSession session) => session.NavmeshEditor.ApplyEditState(_after);
 }
 
 /// <summary>A visibility toggle (hide or unhide, one node each with its previous state).</summary>

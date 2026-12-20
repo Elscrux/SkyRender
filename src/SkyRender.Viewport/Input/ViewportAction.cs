@@ -55,7 +55,7 @@ public enum ViewportAction
     ToggleRoomBounds,
 
     /// <summary>One-shot: show or hide the water surfaces. The session flips
-    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to Shift+W by default.</summary>
+    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to Ctrl+W by default.</summary>
     ToggleWater,
 
     /// <summary>One-shot: light the scene or render it fullbright (the finished albedo, no
@@ -124,4 +124,36 @@ public enum ViewportAction
     /// <summary>One-shot: show or hide the instanced grass. The session flips
     /// <see cref="Session.ViewOptions.ShowGrass"/>. Bound to Shift+G by default.</summary>
     ToggleGrass,
+
+    /// <summary>One-shot: show or hide the navmesh overlay. The session flips
+    /// <see cref="Session.ViewOptions.ShowNavmesh"/>. Bound to Shift+N by default.</summary>
+    ToggleNavmesh,
+    /// <summary>One-shot: toggle the dedicated navmesh edit mode (turns the overlay on and
+    /// stands down scene selection, the transform gizmo and the landscape tool). Bound to
+    /// Ctrl+Shift+N by default.</summary>
+    ToggleNavmeshEdit,
+    /// <summary>Navmesh edit mode one-shot: split the selected/hovered edge. Bound to X.</summary>
+    NavmeshSplitEdge,
+    /// <summary>Navmesh edit mode one-shot: create a triangle from three selected vertices.
+    /// Bound to C.</summary>
+    NavmeshCreateTriangle,
+    /// <summary>Navmesh edit mode one-shot: add a free vertex at the cursor. Bound to V.</summary>
+    NavmeshAddVertex,
+    /// <summary>Navmesh edit mode one-shot: remove the selected free vertices. Bound to
+    /// Shift+V.</summary>
+    NavmeshRemoveVertex,
+    /// <summary>Navmesh edit mode one-shot: duplicate the selected triangles. Bound to
+    /// Ctrl+D.</summary>
+    NavmeshDuplicate,
+    /// <summary>Navmesh edit mode one-shot: extrude the selected/hovered boundary edge. Bound
+    /// to Shift+X.</summary>
+    NavmeshExtrude,
+    /// <summary>Navmesh edit mode one-shot: weld the selected vertices. Bound to K.</summary>
+    NavmeshWeldVertices,
+    /// <summary>Navmesh edit mode one-shot: toggle Preferred on the selected triangles. Bound
+    /// to P.</summary>
+    NavmeshTogglePreferred,
+    /// <summary>Navmesh edit mode one-shot: toggle Water on the selected triangles. Bound to
+    /// U.</summary>
+    NavmeshToggleWater,
 }

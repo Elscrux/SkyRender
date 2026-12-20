@@ -2,6 +2,8 @@ using System.Diagnostics;
 using Mutagen.Bethesda.Plugins;
 using SkyRender;
 using SkyRender.Viewport.Animation;
+using SkyRender.Viewport.Host;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 using SkyRender.World;
@@ -45,6 +47,8 @@ internal sealed class GlScene : IDisposable
     private readonly MaterialBindOptions _bind = new() { RenderMissingTextureAsWireframe = false };
     private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
     private readonly SkyRender.Viewport.Landscape.LandscapeRegistry? _landscape;
+    private readonly NavmeshRegistry? _navmesh;
+    private readonly List<RecordKey> _navmeshKeys = [];
     private readonly bool _playNifAnimations;
     private bool _disposed;
 
@@ -52,7 +56,8 @@ internal sealed class GlScene : IDisposable
         GlTextureManager? sharedTextures = null, bool applyEnvironment = true,
         SceneGraph? graph = null, ulong idBase = 0,
         Action<SceneNode, FormKey?>? referenceInstalled = null, bool playNifAnimations = false,
-        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null)
+        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null,
+        NavmeshRegistry? navmesh = null)
     {
         _renderer = renderer;
         _resolver = resolver;
@@ -62,6 +67,7 @@ internal sealed class GlScene : IDisposable
         _idBase = idBase;
         _referenceInstalled = referenceInstalled;
         _landscape = landscape;
+        _navmesh = navmesh;
         _playNifAnimations = playNifAnimations;
         Scene = scene;
         // An undo of a delete restores trigger nodes (Added); their box-rebuild
@@ -166,6 +172,12 @@ internal sealed class GlScene : IDisposable
     private IEnumerable<string> Install()
     {
         var data = Scene.Data;
+        if (_navmesh is { } navmesh)
+            foreach (var state in data.Navmeshes)
+            {
+                navmesh.Register(state);
+                _navmeshKeys.Add(state.Key);
+            }
         uint terrainIndex = 0;
         foreach (var cell in data.Terrain)
         {
@@ -790,6 +802,7 @@ internal sealed class GlScene : IDisposable
         if (_disposed) return;
         _disposed = true;
         _work.Dispose();
+        foreach (var key in _navmeshKeys) _navmesh?.Unregister(key);
         int meshes = MeshCount, textures = OwnsTextures ? Textures.OwnedTextureCount : 0;
         // The scene graph first: removing a node detaches its meshes from the renderer, so the
         // removals below become no-ops for everything this cell registered. The landscape

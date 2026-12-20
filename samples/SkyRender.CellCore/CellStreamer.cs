@@ -1,4 +1,5 @@
 using Mutagen.Bethesda.Plugins;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Scene;
 using SkyRender.World;
 using TK = OpenTK.Mathematics.Vector3;
@@ -34,6 +35,7 @@ internal sealed class CellStreamer : IDisposable
     private readonly int _radius;
     private readonly Action<SceneNode, FormKey?>? _referenceInstalled;
     private readonly SkyRender.Viewport.Landscape.LandscapeRegistry? _landscape;
+    private readonly NavmeshRegistry? _navmesh;
     private readonly GlTextureManager _textures;
     private readonly SceneGraph? _sceneGraph;
 
@@ -53,7 +55,8 @@ internal sealed class CellStreamer : IDisposable
     public CellStreamer(GlRenderer renderer, GameData game, AssetCache assets, GameAssetResolver resolver,
         IRenderLogger log, SceneLoader loader, WorldEntry world, int radius, SceneGraph? sceneGraph = null,
         Action<SceneNode, FormKey?>? referenceInstalled = null,
-        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null)
+        SkyRender.Viewport.Landscape.LandscapeRegistry? landscape = null,
+        NavmeshRegistry? navmesh = null)
     {
         _renderer = renderer;
         _game = game;
@@ -65,6 +68,7 @@ internal sealed class CellStreamer : IDisposable
         _radius = Math.Max(0, radius);
         _referenceInstalled = referenceInstalled;
         _landscape = landscape;
+        _navmesh = navmesh;
         _sceneGraph = sceneGraph;
         _textures = new GlTextureManager(assets, log);
         _textures.Initialize();
@@ -177,7 +181,7 @@ internal sealed class CellStreamer : IDisposable
             if (ready is null) break;
             lock (_lock) _scenes[key] = new GlScene(_renderer, _assets, _resolver, _log, ready, _textures, applyEnvironment: false,
                 graph: _sceneGraph, idBase: IdBase(key), referenceInstalled: _referenceInstalled,
-                landscape: _landscape);
+                landscape: _landscape, navmesh: _navmesh);
             _log.LogMessage($"Streamed in {key.X}, {key.Y}");
         }
 

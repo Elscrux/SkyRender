@@ -5,6 +5,7 @@ using SkyRender.Viewport.Debug;
 using SkyRender.Viewport.Editing;
 using SkyRender.Viewport.Input;
 using SkyRender.Viewport.Landscape;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 namespace SkyRender.Viewport.Session;
@@ -35,6 +36,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     private readonly ViewportInputState _input = new();
     private readonly HashSet<ViewportAction> _triggers = [];
     private ViewOptions? _appliedOptions;
+    private readonly NavmeshOverlay _navmeshOverlay;
     private bool _disposed;
 
     internal ViewportSession(GlRenderer renderer, bool ownsRenderer, bool sceneGraph,
@@ -48,6 +50,9 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         Options = view ?? throw new ArgumentNullException(nameof(view));
         _selectionOptions = selectionOptions ?? throw new ArgumentNullException(nameof(selectionOptions));
         Assets = assetProvider;
+        NavmeshEditor = new NavmeshEditor(this);
+        _navmeshOverlay = new NavmeshOverlay(this);
+        renderer.Overlays.Add(_navmeshOverlay);
 
         if (sceneGraph)
         {
@@ -85,6 +90,15 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// <summary>The registry of loaded landscape cells: the installer fills it, the
     /// landscape tool and the host API address terrain through it.</summary>
     public Landscape.LandscapeRegistry Landscape { get; } = new();
+
+    /// <summary>The registry of loaded navmeshes: the host's installer fills it (one entry per
+    /// loaded NAVM record), the navmesh editor, overlay and host API read and edit them here.</summary>
+    public NavmeshRegistry Navmesh { get; } = new();
+
+    /// <summary>The navmesh editing mode: element selection, grid-snap-aware vertex dragging,
+    /// topology operations and undo integration. Active only while
+    /// <see cref="NavmeshEditor.EditMode"/> is on.</summary>
+    public NavmeshEditor NavmeshEditor { get; }
 
     /// <summary>The landscape tool's settings and cursor state. A host UI writes the
     /// settings (kind, radius, strength, paint texture); the session fills the cursor and
@@ -899,6 +913,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         var tool = LandscapeTool;
         var state = _input;
         tool.Cursor = null;
+        if (NavmeshEditor.EditMode) { EndLandscapeStroke(); return; }
         if (tool.Kind == LandscapeToolKind.None || !state.HasMouse) { EndLandscapeStroke(); return; }
 
         var ray = ViewportPicker.RayFromScreen(Camera, state.MouseX, state.MouseY, viewportWidth, viewportHeight);
@@ -1156,6 +1171,15 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             if (action != ViewportAction.None && Input.WasTriggered(action, _input))
                 _triggers.Add(action);
 
+        // Shift+N / Ctrl+Shift+N: navmesh overlay display and edit mode. Handled before the
+        // tools so entering edit mode stands them down for this frame.
+        if (ConsumeTrigger(ViewportAction.ToggleNavmesh))
+            ApplyView(options => options with { ShowNavmesh = !options.ShowNavmesh });
+        if (ConsumeTrigger(ViewportAction.ToggleNavmeshEdit))
+            NavmeshEditor.EditMode = !NavmeshEditor.EditMode;
+        if (!Options.ShowNavmesh && NavmeshEditor.EditMode)
+            NavmeshEditor.EditMode = false;
+
         // The landscape tool: while a tool is engaged and the pointer is over terrain, the
         // left button sculpts instead of orbiting or selecting (the Select trigger is
         // consumed before the gizmo and the navigation see it).
@@ -1166,14 +1190,31 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
         // The transform gizmo: press on an axis grabs the drag (before the navigation and the
         // select flow see the press), moving updates the selected nodes' placements, release
-        // ends it. Runs before the navigation so a grab can stand the orbit down.
-        UpdateTransformGizmo(Selection, viewportWidth, viewportHeight);
+        // ends it. Runs before the navigation so a grab can stand the orbit down. In navmesh
+        // edit mode the gizmo stands down (passing null still consumes its mode triggers).
+        UpdateTransformGizmo(NavmeshEditor.EditMode ? null : Selection, viewportWidth, viewportHeight);
+
+        // Navmesh edit mode consumes the left button when it picks/drags a navmesh element;
+        // runs before navigation and selection so they stand down consistently.
+        NavmeshEditor.Update(viewportWidth, viewportHeight);
 
         // The navigation reads the anchor directly (it persists until the next pick or
         // clear), so nothing to hand over per frame here.
         _navigation.Update(Input, _input, dt, viewportWidth, viewportHeight);
 
-        if (Selection is { } selection) UpdateSelection(selection, viewportWidth, viewportHeight);
+        if (Selection is { } selection)
+        {
+            if (NavmeshEditor.EditMode)
+            {
+                if (_hovered is not null) SetHovered(null);
+                _pendingSelect = null;
+                _areaSelecting = false;
+            }
+            else
+            {
+                UpdateSelection(selection, viewportWidth, viewportHeight);
+            }
+        }
 
         // Attached animation players advance once per frame (a NIF clip playing on a node
         // applies its poses back through the node's animation delta).
@@ -1206,45 +1247,60 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         if (ConsumeTrigger(ViewportAction.TopView))
             _navigation.ToggleTopView();
 
-        // H: toggle the selection's hidden state (hide when visible, unhide when hidden).
-        // The selection persists, so pressing H again brings the same nodes back; the host
-        // syncs from the VisibilityChanged events.
-        if (ConsumeTrigger(ViewportAction.ToggleSelectionHidden) && Selection is { } toggleSelection
-            && Scene is { } toggleScene)
+        if (NavmeshEditor.EditMode)
         {
-            var entries = new List<(SceneNode, bool)>();
-            foreach (var id in toggleSelection.Nodes)
-                if (toggleScene.Find(id) is { } node)
-                {
-                    entries.Add((node, node.Visible));
-                    node.Visible = !node.Visible;
-                }
-            if (entries.Count > 0) PushEdit(new VisibilityEdit(entries));
+            // Navmesh edit mode: the scene selection's editing actions stand down; Delete
+            // removes the selected navmesh triangles instead of scene nodes.
+            if (ConsumeTrigger(ViewportAction.DeleteSelection)) NavmeshEditor.DeleteSelectedTriangles();
+            ConsumeTrigger(ViewportAction.ToggleSelectionHidden);
+            ConsumeTrigger(ViewportAction.UnhideAll);
+            ConsumeTrigger(ViewportAction.CopySelection);
+            ConsumeTrigger(ViewportAction.Paste);
+            ConsumeTrigger(ViewportAction.DuplicateSelection);
+            ConsumeTrigger(ViewportAction.SnapToGround);
         }
-        // Ctrl+H / Shift+H: show every hidden node again.
-        if (ConsumeTrigger(ViewportAction.UnhideAll) && Scene is { } scene)
-            foreach (var node in scene.Nodes)
-                if (!node.Visible) node.Visible = true;
-        // Ctrl+C / Ctrl+V / Ctrl+D: copy, paste and duplicate the selection.
-        if (ConsumeTrigger(ViewportAction.CopySelection)) CopySelection();
-        if (ConsumeTrigger(ViewportAction.Paste)) PasteClipboard();
-        if (ConsumeTrigger(ViewportAction.DuplicateSelection)) DuplicateSelection();
-        // Delete: remove the selected nodes and their meshes (the host syncs the record
-        // deletion from the Removed event). Undoable.
-        if (ConsumeTrigger(ViewportAction.DeleteSelection) && Selection is { } delSelection && Scene is { } delScene)
+        else
         {
-            var nodes = delSelection.Nodes.Select(id => delScene.Find(id)).Where(n => n is not null).Select(n => n!).ToList();
-            if (nodes.Count > 0)
+            // H: toggle the selection's hidden state (hide when visible, unhide when hidden).
+            // The selection persists, so pressing H again brings the same nodes back; the host
+            // syncs from the VisibilityChanged events.
+            if (ConsumeTrigger(ViewportAction.ToggleSelectionHidden) && Selection is { } toggleSelection
+                && Scene is { } toggleScene)
             {
-                PushEdit(new DeleteEdit(nodes));
-                foreach (var node in nodes) delScene.RemoveNode(node.Id);
-                delSelection.Clear();
+                var entries = new List<(SceneNode, bool)>();
+                foreach (var id in toggleSelection.Nodes)
+                    if (toggleScene.Find(id) is { } node)
+                    {
+                        entries.Add((node, node.Visible));
+                        node.Visible = !node.Visible;
+                    }
+                if (entries.Count > 0) PushEdit(new VisibilityEdit(entries));
             }
+            // Ctrl+H / Shift+H: show every hidden node again.
+            if (ConsumeTrigger(ViewportAction.UnhideAll) && Scene is { } scene)
+                foreach (var node in scene.Nodes)
+                    if (!node.Visible) node.Visible = true;
+            // Ctrl+C / Ctrl+V / Ctrl+D: copy, paste and duplicate the selection.
+            if (ConsumeTrigger(ViewportAction.CopySelection)) CopySelection();
+            if (ConsumeTrigger(ViewportAction.Paste)) PasteClipboard();
+            if (ConsumeTrigger(ViewportAction.DuplicateSelection)) DuplicateSelection();
+            // Delete: remove the selected nodes and their meshes (the host syncs the record
+            // deletion from the Removed event). Undoable.
+            if (ConsumeTrigger(ViewportAction.DeleteSelection) && Selection is { } delSelection && Scene is { } delScene)
+            {
+                var nodes = delSelection.Nodes.Select(id => delScene.Find(id)).Where(n => n is not null).Select(n => n!).ToList();
+                if (nodes.Count > 0)
+                {
+                    PushEdit(new DeleteEdit(nodes));
+                    foreach (var node in nodes) delScene.RemoveNode(node.Id);
+                    delSelection.Clear();
+                }
+            }
+            // F: snap every selected node to the surface below it (a ray straight down; the
+            // node's origin lands on the first hit). Undoable.
+            if (ConsumeTrigger(ViewportAction.SnapToGround) && Selection is { } snapSelection && Scene is { } snapScene)
+                SnapSelectionToGround(snapSelection, snapScene);
         }
-        // F: snap every selected node to the surface below it (a ray straight down; the
-        // node's origin lands on the first hit). Undoable.
-        if (ConsumeTrigger(ViewportAction.SnapToGround) && Selection is { } snapSelection && Scene is { } snapScene)
-            SnapSelectionToGround(snapSelection, snapScene);
         // Ctrl+Z / Ctrl+Y: undo and redo the editing actions. A press does one step; only
         // holding past the repeat delay starts the fast repeat (every 0.05 s), so a quick
         // click is exactly one step.
@@ -1298,6 +1354,36 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// <summary>True once per press of a one-shot action (e.g. <see cref="ViewportAction.Reframe"/>);
     /// consuming removes it. Read after <see cref="Update"/>.</summary>
     public bool ConsumeTrigger(ViewportAction action) => _triggers.Remove(action);
+
+    internal void SetNavigationDragSuppressed(bool suppressed) => _navigation.DragSuppressed = suppressed;
+
+    /// <summary>Stands the other scene tools down when navmesh edit mode turns on (and
+    /// restores normal interaction when it turns off): entering turns the overlay on, ends a
+    /// landscape stroke and a transform-gizmo drag, cancels a pending scene pick and clears
+    /// the scene hover.</summary>
+    internal void OnNavmeshEditModeChanged(bool active)
+    {
+        if (active)
+        {
+            if (!Options.ShowNavmesh) ApplyView(options => options with { ShowNavmesh = true });
+            if (LandscapeTool.Kind != LandscapeToolKind.None)
+            {
+                EndLandscapeStroke();
+                LandscapeTool.Kind = LandscapeToolKind.None;
+            }
+            EndGizmoDrag();
+            _pendingSelect = null;
+            _areaSelecting = false;
+            _hoverChecked = false;
+            if (Selection is not null && _hovered is not null) SetHovered(null);
+        }
+        else
+        {
+            _navigation.DragSuppressed = false;
+            _hoverChecked = false;
+            if (_hovered is not null) SetHovered(null);
+        }
+    }
 
     /// <summary>How long a held undo / redo must be held before repeats start, and how long
     /// a held undo / redo waits between repeats once repeating.</summary>
@@ -1545,6 +1631,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         _disposed = true;
         ClearClipboard();
         Selection?.RestoreAll();
+        _renderer.Overlays.Remove(_navmeshOverlay);
         if (Debug is { } debug) _renderer.Overlays.Remove(debug);
         if (_ownsRenderer) _renderer.Dispose();
     }

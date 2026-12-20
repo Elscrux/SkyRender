@@ -12,6 +12,7 @@ using Mutagen.Bethesda.Plugins;
 using SkyRender.CellDemo;
 using SkyRender.Viewport.Host;
 using SkyRender.Viewport.Landscape;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Session;
 
 namespace SkyRender.CellDemo.Avalonia;
@@ -31,6 +32,9 @@ public partial class MainWindow : Window
     private bool _gridSnapEnabled;
     private float _gridSnapStep = 256f;
     private bool _syncingGridSnap;
+    private bool _navmeshShown;
+    private bool _navmeshEditing;
+    private bool _syncingNavmesh;
 
     public MainWindow()
     {
@@ -59,6 +63,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _loader?.LandWriter.Export(System.IO.Path.Combine(AppContext.BaseDirectory, "SkyRender_LandSync.esp"));
+            _loader?.NavWriter.Export(System.IO.Path.Combine(AppContext.BaseDirectory, "SkyRender_NavSync.esp"));
             _game?.Dispose();
             foreach (var game in _retiredGames) game.Dispose();
         };
@@ -271,6 +276,13 @@ public partial class MainWindow : Window
             LogEvent($"camera eye=({c.Eye.X:0},{c.Eye.Y:0},{c.Eye.Z:0}) fov={c.FieldOfViewDegrees:0}");
         };
         host.CommandError += ex => LogEvent("error: " + ex.Message);
+        host.NavmeshChanged += e =>
+            LogEvent($"navmesh {(e.Source == ChangeSource.ViewportEdit ? "edit" : "external")}: {e.Navmesh} " +
+                     $"({e.State.Vertices.Count} vert(s), {e.State.Triangles.Count} tri(s))");
+        _navmeshShown = session.Options.ShowNavmesh;
+        _navmeshEditing = session.NavmeshEditor.EditMode;
+        NavmeshShowBox.IsChecked = _navmeshShown;
+        NavmeshEditBox.IsChecked = _navmeshEditing;
 
         // The landscape toolbar mirrors the session's live brush and settings: the GL
         // thread samples the Flatten height at a stroke's start and moves the brush
@@ -285,6 +297,28 @@ public partial class MainWindow : Window
             {
                 lastState = state;
                 Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
+            }
+            // Navmesh display/edit mode can also be toggled by hotkeys inside the session:
+            // mirror them back into the toolbar boxes.
+            bool navShow = session.Options.ShowNavmesh;
+            bool navEdit = session.NavmeshEditor.EditMode;
+            if (navShow != _navmeshShown || navEdit != _navmeshEditing)
+            {
+                _navmeshShown = navShow;
+                _navmeshEditing = navEdit;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _syncingNavmesh = true;
+                    try
+                    {
+                        NavmeshShowBox.IsChecked = navShow;
+                        NavmeshEditBox.IsChecked = navEdit;
+                    }
+                    finally
+                    {
+                        _syncingNavmesh = false;
+                    }
+                });
             }
             // Ctrl+Q toggles snapping inside the session: mirror the gizmo's settings back
             // into the toolbar controls (guarded so the write does not echo back a post).
@@ -428,6 +462,46 @@ public partial class MainWindow : Window
 
     /// <summary>A grid snap control changed (enable or step): posts the session's gizmo
     /// snap settings. One step size serves all three axes.</summary>
+    private void NavmeshShow_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (_syncingNavmesh || _viewportSession is not { } session) return;
+        bool show = NavmeshShowBox.IsChecked == true;
+        session.Post(_ =>
+        {
+            session.ApplyView(options => options with { ShowNavmesh = show });
+            if (!show && session.NavmeshEditor.EditMode) session.NavmeshEditor.EditMode = false;
+        });
+    }
+
+    private void NavmeshEdit_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (_syncingNavmesh || _viewportSession is not { } session) return;
+        bool edit = NavmeshEditBox.IsChecked == true;
+        session.Post(_ => session.NavmeshEditor.EditMode = edit);
+    }
+
+    private void NavmeshEdit(Action<NavmeshEditor> action)
+    {
+        if (_viewportSession is not { } session) { LogEvent("no viewport yet"); return; }
+        session.Post(_ => action(session.NavmeshEditor));
+    }
+
+    private void NavmeshSplit_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.SplitEdgeAtCursor());
+    private void NavmeshExtrude_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.ExtrudeSelectedEdge());
+    private void NavmeshDuplicate_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.DuplicateSelectedTriangles());
+    private void NavmeshDelete_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.DeleteSelectedTriangles());
+    private void NavmeshPreferred_Click(object? sender, RoutedEventArgs e) =>
+        NavmeshEdit(editor => editor.ToggleSelectedFlag(NavmeshTriangleFlags.Preferred));
+    private void NavmeshWater_Click(object? sender, RoutedEventArgs e) =>
+        NavmeshEdit(editor => editor.ToggleSelectedFlag(NavmeshTriangleFlags.Water));
+
+    private void NavmeshExport_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_loader is null) return;
+        _loader.NavWriter.Export(Path.Combine(AppContext.BaseDirectory, "SkyRender_NavSync.esp"));
+        LogEvent("exported navmesh patch to " + Path.Combine(AppContext.BaseDirectory, "SkyRender_NavSync.esp"));
+    }
+
     private void GridSnap_Changed(object? sender, RoutedEventArgs e)
     {
         if (_syncingGridSnap) return;

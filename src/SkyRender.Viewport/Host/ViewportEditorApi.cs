@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using SkyRender.Viewport.Input;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Selection;
 using SkyRender.Viewport.Session;
@@ -170,6 +171,7 @@ public sealed class ViewportEditorApi
         session.EditCommitted += OnEditCommitted;
         session.Updated += OnUpdated;
         session.LandscapeChanged += OnLandscapeChanged;
+        session.NavmeshEditor.Changed += OnNavmeshChanged;
     }
 
     // ---- registry (GL thread, from the installer) ----
@@ -492,6 +494,35 @@ public sealed class ViewportEditorApi
         });
     }
 
+    // ---- navmesh ----
+
+    /// <summary>The loaded navmesh's complete editable state (vertices in Skyrim Z-up world
+    /// units, triangles with links/flags), or null when it is not loaded. The snapshot is what
+    /// the host writes back into its NAVM record.</summary>
+    public NavmeshState? GetNavmesh(RecordKey navmesh)
+    {
+        var doc = _session.Navmesh.Find(navmesh);
+        return doc?.Snapshot();
+    }
+
+    /// <summary>Every loaded navmesh's editable state.</summary>
+    public IReadOnlyList<NavmeshState> GetNavmeshes() =>
+        _session.Navmesh.Documents.Select(d => d.Snapshot()).ToList();
+
+    /// <summary>The editable states of the navmeshes belonging to a cell.</summary>
+    public IReadOnlyList<NavmeshState> GetNavmeshes(RecordKey cell) =>
+        _session.Navmesh.ForCell(cell).Select(d => d.Snapshot()).ToList();
+
+    /// <summary>Pushes an external navmesh update (the host changed a NAVM record outside the
+    /// viewport). Replaces the loaded document's geometry, clamps the editor selection,
+    /// raises <see cref="NavmeshChanged"/> as an echo (<see cref="ChangeSource.ExternalUpdate"/>)
+    /// and is not undoable in the viewport. Queued to the GL thread.</summary>
+    public void UpdateNavmesh(NavmeshState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        _session.Post(_ => _session.NavmeshEditor.ApplyExternalState(state));
+    }
+
     // ---- input ----
 
     /// <summary>Replaces an action's bindings with one binding (the host's rebind UI).
@@ -553,6 +584,11 @@ public sealed class ViewportEditorApi
     /// undo/redo of one, or the echo of a <c>SetLandscape*</c> command). Pull the cell's
     /// full state with <see cref="GetLandscape"/> and sync the LAND record.</summary>
     public event Action<LandscapeCellEvent>? LandscapeChanged;
+    /// <summary>A navmesh's editable geometry changed — a viewport edit (move/delete/split/
+    /// create/duplicate/extrude/weld or a flag toggle), an undo/redo of one, or the echo of
+    /// <see cref="UpdateNavmesh"/>. Carries the complete new state; write it into the NAVM
+    /// record.</summary>
+    public event Action<NavmeshChangedEvent>? NavmeshChanged;
     /// <summary>A queued command threw; the render loop survived.</summary>
     public event Action<Exception>? CommandError;
 
@@ -718,6 +754,9 @@ public sealed class ViewportEditorApi
 
     private void OnLandscapeChanged(SkyRender.World.TerrainCell cell) =>
         Dispatch(() => LandscapeChanged?.Invoke(new LandscapeCellEvent(cell.GridX, cell.GridY)));
+
+    private void OnNavmeshChanged(NavmeshChangedEvent e) =>
+        Dispatch(() => NavmeshChanged?.Invoke(e));
 
     private void OnEditCommitted(string label, IReadOnlyList<ulong> nodeIds)
     {

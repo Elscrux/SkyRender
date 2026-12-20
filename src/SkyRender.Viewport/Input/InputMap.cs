@@ -240,6 +240,19 @@ public sealed record InputOptions
         map.Bind(ViewportAction.ToggleDisabledRefs, ViewportKey.N);
         // B: show or hide the room bounds (placed RoomMarker / PortalMarker boxes).
         map.Bind(ViewportAction.ToggleRoomBounds, ViewportKey.B);
+        // Shift+N / Ctrl+Shift+N: navmesh overlay and navmesh edit mode.
+        map.Bind(ViewportAction.ToggleNavmesh, ViewportKey.N, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.ToggleNavmeshEdit, ViewportKey.N, ViewportModifiers.Control | ViewportModifiers.Shift);
+        // Navmesh edit-mode operations (context-active while edit mode is on).
+        map.Bind(ViewportAction.NavmeshSplitEdge, ViewportKey.X);
+        map.Bind(ViewportAction.NavmeshCreateTriangle, ViewportKey.C);
+        map.Bind(ViewportAction.NavmeshAddVertex, ViewportKey.V);
+        map.Bind(ViewportAction.NavmeshRemoveVertex, ViewportKey.V, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.NavmeshDuplicate, ViewportKey.D, ViewportModifiers.Control);
+        map.Bind(ViewportAction.NavmeshExtrude, ViewportKey.X, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.NavmeshWeldVertices, ViewportKey.K);
+        map.Bind(ViewportAction.NavmeshTogglePreferred, ViewportKey.P);
+        map.Bind(ViewportAction.NavmeshToggleWater, ViewportKey.U);
         // Shift+G / Shift+W / L: grass, water and lighting render toggles.
         map.Bind(ViewportAction.ToggleGrass, ViewportKey.G, ViewportModifiers.Shift);
         map.Bind(ViewportAction.ToggleWater, ViewportKey.W, ViewportModifiers.Shift);

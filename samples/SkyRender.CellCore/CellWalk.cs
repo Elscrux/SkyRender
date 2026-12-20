@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading;
 using Mutagen.Bethesda.Plugins;
 using Mutagen.Bethesda.Skyrim;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.World;
 using TK = OpenTK.Mathematics.Vector3;
 
@@ -74,6 +75,11 @@ internal sealed class CellWalk
     /// which cell record each terrain grid came from, so a later edit can find the LAND
     /// record to override.</summary>
     public LandWriter? LandWriter { get; set; }
+
+    /// <summary>The navmesh write-back, when the host wired one up: the walk tells it which
+    /// cell (and worldspace) each navmesh record came from, so a later edit can find the
+    /// record to override.</summary>
+    public NavWriter? NavWriter { get; set; }
 
     public CellWalk(GameData game, IRenderLogger log)
     {
@@ -286,7 +292,80 @@ internal sealed class CellWalk
             Lod(scene, world.Key);
             scene.Camera = ExteriorCamera(scene, target, ring);
         }
+        // Every drawn cell's winning navigation meshes (interiors and exteriors).
+        ReadNavmeshes(scene, cells, target.IsInterior ? FormKey.Null : world?.Key ?? FormKey.Null, ct);
         return scene;
+    }
+
+    // ---- navigation meshes ----------------------------------------------------------------------
+
+    /// <summary>Reads the winning NAVM records of each drawn cell (interior or exterior),
+    /// converting them into the viewport's Mutagen-free <see cref="NavmeshState"/>: vertices in
+    /// Skyrim units (Z up), triangles with their vertex indices, edge links and flags. A later
+    /// copy of a NAVM replaces an earlier one; a deleted copy removes it.</summary>
+    private void ReadNavmeshes(SceneData scene, List<CellEntry> cells, FormKey worldKey, CancellationToken ct)
+    {
+        foreach (var cell in cells)
+        {
+            ct.ThrowIfCancellationRequested();
+            var winning = new Dictionary<FormKey, INavigationMeshGetter>();
+            try
+            {
+                foreach (var (_, copy) in _game.CellCopies(cell.Key))
+                {
+                    if (copy.NavigationMeshes is not { Count: > 0 } navs) continue;
+                    foreach (var nav in navs)
+                    {
+                        if (nav.IsDeleted) winning.Remove(nav.FormKey);
+                        else winning[nav.FormKey] = nav;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogError($"Navigation meshes of cell {cell.Key} could not all be read", ex);
+            }
+            foreach (var nav in winning.Values)
+            {
+                if (nav.Data is not { } data) continue;
+                var vertices = new List<Vector3>(data.Vertices.Count);
+                foreach (var v in data.Vertices)
+                    vertices.Add(new Vector3(v.X, v.Y, v.Z));
+                var triangles = new List<NavmeshTriangleState>(data.Triangles.Count);
+                foreach (var t in data.Triangles)
+                {
+                    var tvi = t.Vertices;
+                    triangles.Add(new NavmeshTriangleState(
+                        tvi.X, tvi.Y, tvi.Z,
+                        t.EdgeLink_0_1, t.EdgeLink_1_2, t.EdgeLink_2_0,
+                        ConvertNavmeshFlags(t.Flags), t.CoverFlags, t.IsCover));
+                }
+                var state = new NavmeshState(
+                    new SkyRender.Viewport.Host.RecordKey(nav.FormKey.ModKey.FileName, nav.FormKey.ID),
+                    new SkyRender.Viewport.Host.RecordKey(cell.Key.ModKey.FileName, cell.Key.ID),
+                    vertices, triangles);
+                scene.Navmeshes.Add(state);
+                NavWriter?.TrackNavmesh(nav.FormKey, cell.Key, worldKey);
+            }
+        }
+    }
+
+    /// <summary>Maps Mutagen's NAVM triangle flag enum to the viewport's own bit flags by
+    /// member name (the enums' numeric values differ, e.g. Water).</summary>
+    private static NavmeshTriangleFlags ConvertNavmeshFlags(NavmeshTriangle.Flag flags)
+    {
+        var result = NavmeshTriangleFlags.None;
+        if (flags.HasFlag(NavmeshTriangle.Flag.EdgeLink_0_1)) result |= NavmeshTriangleFlags.EdgeLink_0_1;
+        if (flags.HasFlag(NavmeshTriangle.Flag.EdgeLink_1_2)) result |= NavmeshTriangleFlags.EdgeLink_1_2;
+        if (flags.HasFlag(NavmeshTriangle.Flag.EdgeLink_2_0)) result |= NavmeshTriangleFlags.EdgeLink_2_0;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Deleted)) result |= NavmeshTriangleFlags.Deleted;
+        if (flags.HasFlag(NavmeshTriangle.Flag.NoLargeCreatures)) result |= NavmeshTriangleFlags.NoLargeCreatures;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Overlapping)) result |= NavmeshTriangleFlags.Overlapping;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Preferred)) result |= NavmeshTriangleFlags.Preferred;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Water)) result |= NavmeshTriangleFlags.Water;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Door)) result |= NavmeshTriangleFlags.Door;
+        if (flags.HasFlag(NavmeshTriangle.Flag.Found)) result |= NavmeshTriangleFlags.Found;
+        return result;
     }
 
     // ---- references -----------------------------------------------------------------------------

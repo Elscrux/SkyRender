@@ -119,6 +119,7 @@ internal sealed class CellViewport : SkyRenderGlControl
             {
                 ShowDisabledRefs = true,
                 ShowEditorMarkers = true,
+                ShowNavmesh = _options.Navmesh,
                 // The demo is also the animation preview: play each NIF-animated model's
                 // first clip as it installs (the library default is the game-accurate
                 // rest pose).
@@ -161,6 +162,15 @@ internal sealed class CellViewport : SkyRenderGlControl
             _session.Loader.LandWriter.Sync(cell);
         };
 
+        // A navmesh edit (or undo/redo of one) writes the navmesh's NAVM override into the
+        // demo's patch plugin; the external-update echo is the host's own write-back and
+        // is not synced again.
+        _viewport.NavmeshEditor.Changed += e =>
+        {
+            if (e.Source == ChangeSource.ViewportEdit)
+                _session.Loader.NavWriter.Sync(e.State);
+        };
+
         // Both install paths (the single-cell scene swapped in OnGlFrame and the streamer)
         // register their placed references through RegisterReference, so the host API can
         // address them and the selection events can name what was picked.
@@ -168,7 +178,8 @@ internal sealed class CellViewport : SkyRenderGlControl
         {
             _streamer = new CellStreamer(_renderer, _session.Game, _session.Assets, _session.Resolver,
                 _session.Log, _session.Loader, world, _session.StreamRadius, _viewport.Scene,
-                referenceInstalled: RegisterReference, landscape: _viewport.Landscape);
+                referenceInstalled: RegisterReference, landscape: _viewport.Landscape,
+                navmesh: _viewport.Navmesh);
             _streamer.Start(_session.Start.Cell);
         }
         else
@@ -234,7 +245,8 @@ internal sealed class CellViewport : SkyRenderGlControl
             _scene?.Dispose();
             _scene = new GlScene(_renderer, _session.Assets, _session.Resolver, _session.Log, ready,
                 graph: _viewport.Scene, playNifAnimations: _viewport.Options.PlayNifAnimations,
-                referenceInstalled: RegisterReference, landscape: _viewport.Landscape);
+                referenceInstalled: RegisterReference, landscape: _viewport.Landscape,
+                navmesh: _viewport.Navmesh);
             FrameCamera(ready.Data);
             SyncOptions(ready.Data);
             if (_options.Shot is not null || _options.Exit || _orbitRemaining > 0) _settleFrames = 20;

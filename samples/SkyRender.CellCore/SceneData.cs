@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Numerics;
 using Mutagen.Bethesda.Plugins;
+using SkyRender.Viewport.Navmesh;
 using SkyRender.World;
 
 namespace SkyRender.CellDemo;
@@ -94,6 +95,10 @@ internal sealed class SceneData
     public List<PlacedLight> Lights { get; } = new();
     public List<TerrainCell> Terrain { get; } = new();
     public List<WaterSurface> Water { get; } = new();
+    /// <summary>The winning navigation meshes (NAVM) of the drawn cells, in Skyrim Z-up
+    /// world units. The GL side registers them with the session's navmesh registry for
+    /// display and editing; the record write-back syncs edits into a patch plugin.</summary>
+    public List<NavmeshState> Navmeshes { get; } = new();
     /// <summary>Each terrain cell's water height, for the grass water rule.</summary>
     public Dictionary<(int X, int Y), float> WaterHeights { get; } = new();
     public bool Grass { get; set; }
