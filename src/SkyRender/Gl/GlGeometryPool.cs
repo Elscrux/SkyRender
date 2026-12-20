@@ -131,6 +131,33 @@ public sealed class GlGeometryPool : IDisposable
             new IntPtr(iInts * sizeof(int)), rebased);
     }
 
+    /// <summary>Copies a pooled mesh's vertex range out of the buffer (a duplicate's source
+    /// data). GL thread only.</summary>
+    internal float[] ReadVertices(int vertexOffset, long vertexFloats)
+    {
+        var data = new float[vertexFloats];
+        if (_dead) return data;
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _vbo);
+        GL.GetBufferSubData(BufferTarget.ArrayBuffer, (IntPtr)(vertexOffset * sizeof(float)),
+            new IntPtr(vertexFloats * sizeof(float)), data);
+        return data;
+    }
+
+    /// <summary>Copies <paramref name="indexCount"/> indices out of a pooled mesh's range,
+    /// un-rebased to mesh-space vertex numbers (so <see cref="Allocate"/> can rebase them by
+    /// the new allocation's vertex base). GL thread only.</summary>
+    internal int[] ReadIndices(int indexOffset, int indexCount, int vertexOffset)
+    {
+        var data = new int[indexCount];
+        if (_dead) return data;
+        int vertexBase = vertexOffset / StrideFloats;
+        GL.BindBuffer(BufferTarget.ElementArrayBuffer, _ibo);
+        GL.GetBufferSubData(BufferTarget.ElementArrayBuffer, (IntPtr)(indexOffset * sizeof(int)),
+            new IntPtr(indexCount * sizeof(int)), data);
+        for (int i = 0; i < data.Length; i++) data[i] -= vertexBase;
+        return data;
+    }
+
     /// <summary>Rewrites a pooled mesh's vertex data in place (same size as its
     /// allocation — the deformation case).</summary>
     public void UpdateVertices(int vertexOffset, float[] vertexData)

@@ -48,6 +48,11 @@ public sealed record ViewOptions
     /// action flips it.</summary>
     public bool ShowWater { get; init; } = true;
 
+    /// <summary>Draw the instanced grass (the cell's near-field grass meshes). Default true
+    /// — the game-accurate view. The session's <see cref="ViewportAction.ToggleGrass"/>
+    /// action flips it.</summary>
+    public bool ShowGrass { get; init; } = true;
+
     /// <summary>Light the scene (ambient, directional, point lights, environment maps).
     /// Default true. Off renders every mesh fullbright — the finished albedo with no light
     /// shading — so geometry reads clearly while editing. The session's
@@ -72,6 +77,7 @@ public sealed record ViewOptions
         renderer.ShowEditorMarkers = ShowEditorMarkers;
         renderer.ShowDisabledRefs = ShowDisabledRefs;
         renderer.ShowWater = ShowWater;
+        renderer.ShowGrass = ShowGrass;
         renderer.EnableLighting = Lighting;
         // Applied together with the other options, so a host's per-mesh wireframe (missing
         // textures) survives as long as no option changes.

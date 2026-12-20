@@ -1,3 +1,4 @@
+using SkyRender;
 using SkyRender.Viewport.Scene;
 using SkyRender.Viewport.Session;
 
@@ -63,6 +64,73 @@ public sealed class DeleteEdit : IViewportEdit
     public void Redo(ViewportSession session)
     {
         foreach (var captured in _nodes) session.Scene!.RemoveNode(captured.Node.Id);
+    }
+}
+
+/// <summary>Nodes created by a paste or duplicate: the nodes and their shapes survive the
+/// undo (removed from the graph and the renderer but kept alive), so the redo re-attaches
+/// them and the undo removes them again — the same Add/Removed events a fresh add or delete
+/// fires. Restoring re-applies each shape's picking flags and animation chain.</summary>
+public sealed class AddNodesEdit : IViewportEdit
+{
+    private sealed class CapturedNode
+    {
+        public required SceneNode Node;
+        public required List<CapturedShape> Shapes;
+    }
+
+    private sealed class CapturedShape
+    {
+        public required SkyRender.GlMesh Mesh;
+        public string? Label;
+        public bool Pickable;
+        public bool PickEdges;
+        public IReadOnlyList<(string Name, NifNodePose Pose)>? AnimationChain;
+    }
+
+    private readonly List<CapturedNode> _nodes;
+    private readonly string _label;
+
+    public AddNodesEdit(IEnumerable<SceneNode> nodes, string label)
+    {
+        _nodes = nodes.Select(n => new CapturedNode
+        {
+            Node = n,
+            Shapes = n.Shapes.Select(s => new CapturedShape
+            {
+                Mesh = s.Mesh,
+                Label = s.Label,
+                Pickable = s.Pickable,
+                PickEdges = s.PickEdges,
+                AnimationChain = s.AnimationChain,
+            }).ToList(),
+        }).ToList();
+        _label = label;
+    }
+
+    public string Label => _label;
+
+    public IReadOnlyList<ulong> AffectedNodes => _nodes.Select(n => n.Node.Id).ToList();
+
+    public void Undo(ViewportSession session)
+    {
+        foreach (var captured in _nodes) session.Scene!.RemoveNode(captured.Node.Id);
+    }
+
+    public void Redo(ViewportSession session)
+    {
+        foreach (var captured in _nodes)
+        {
+            foreach (var shape in captured.Shapes) session.Renderer.AddMesh(shape.Mesh);
+            foreach (var shape in captured.Shapes)
+            {
+                var added = captured.Node.AddShape(shape.Mesh, shape.Label);
+                added.Pickable = shape.Pickable;
+                added.PickEdges = shape.PickEdges;
+                added.AnimationChain = shape.AnimationChain;
+            }
+            session.Scene!.RestoreNode(captured.Node);
+        }
     }
 }
 

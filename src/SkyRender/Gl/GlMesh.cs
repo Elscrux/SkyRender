@@ -897,6 +897,87 @@ public class GlMesh : IDisposable
             vertexData.Length * sizeof(float), vertexData);
     }
 
+    /// <summary>Creates an independent copy of this mesh: the same geometry, material and
+    /// render state, with its own copy of the CPU arrays and its own GPU buffers or
+    /// geometry-pool range. GL thread only when the source has GPU buffers; a CPU-only mesh
+    /// (no VAO, no pool) clones without touching GL. The selection highlight state is not
+    /// carried — the copy starts unoutlined.</summary>
+    public GlMesh Clone()
+    {
+        var clone = (GlMesh)MemberwiseClone();
+        clone._disposed = false;
+        clone.ShowOutline = false;
+        clone.OutlineColor = null;
+        clone.OutlineThickness = 2f;
+        clone.MaterialKeyBytes = null;
+        clone.MaterialKeyHash = 0;
+        clone.MaterialBatchId = -1;
+        if (CpuPositions is { } positions) clone.CpuPositions = (Vector3[])positions.Clone();
+        if (CpuIndices is { } cpuIndices) clone.CpuIndices = (int[])cpuIndices.Clone();
+        if (CpuBoneIndices is { } boneIndices) clone.CpuBoneIndices = (int[])boneIndices.Clone();
+        if (CpuBoneWeights is { } boneWeights) clone.CpuBoneWeights = (float[])boneWeights.Clone();
+
+        var sourcePool = Pool;
+        int sourceVbo = Vbo, sourceEbo = Ebo;
+        clone.Pool = null;
+        clone.Vao = 0;
+        clone.Vbo = 0;
+        clone.Ebo = 0;
+        clone.VertexOffset = 0;
+        clone.IndexOffset = 0;
+        clone._pooledVertexFloats = 0;
+        clone._pooledIndexInts = 0;
+        clone.LayerWeightVbo = 0;
+        clone.LodCellVbo = 0;
+        clone.InstanceVbo = 0;
+
+        if (sourcePool is not null)
+        {
+            // Pooled: copy the vertex range and the currently active index set into a fresh
+            // pool allocation. _allIndices (when partitioned) is shared read-only so a later
+            // partition change on the copy can recompute from the full set.
+            var indices = sourcePool.ReadIndices(IndexOffset, IndexCount, VertexOffset);
+            long indexCapacity = Math.Max(_pooledIndexInts, indices.LongLength);
+            var vertices = sourcePool.ReadVertices(VertexOffset, _pooledVertexFloats);
+            sourcePool.Allocate(vertices, indices, indexCapacity, out int vertexOffset, out int indexOffset);
+            clone.Pool = sourcePool;
+            clone.VertexOffset = vertexOffset;
+            clone.IndexOffset = indexOffset;
+            clone._pooledVertexFloats = vertices.LongLength;
+            clone._pooledIndexInts = indexCapacity;
+            clone.IndexCount = indices.Length;
+            clone._allIndices = _allIndices;
+            clone._appliedHiddenPartitionSlots = _appliedHiddenPartitionSlots;
+        }
+        else if (sourceVbo != 0 && sourceEbo != 0)
+        {
+            // Private buffers (an extra-stream mesh, or a renderer without a pool): read
+            // the bound buffers back and upload fresh ones.
+            var vertices = ReadBufferFloats(sourceVbo, out _);
+            GL.BindBuffer(BufferTarget.ElementArrayBuffer, sourceEbo);
+            GL.GetBufferParameter(BufferTarget.ElementArrayBuffer, BufferParameterName.BufferSize, out long eboBytes);
+            var indices = new int[eboBytes / sizeof(int)];
+            GL.GetBufferSubData(BufferTarget.ElementArrayBuffer, IntPtr.Zero, new IntPtr(eboBytes), indices);
+            clone.Upload(vertices, indices);
+            clone._allIndices = _allIndices;
+            clone._appliedHiddenPartitionSlots = _appliedHiddenPartitionSlots;
+            clone.IndexCount = IndexCount;
+            if (LayerWeightVbo != 0) clone.UploadLayerWeights(ReadBufferFloats(LayerWeightVbo, out _));
+            if (LodCellVbo != 0) clone.UploadLodCells(ReadBufferFloats(LodCellVbo, out _));
+            if (InstanceVbo != 0) clone.UploadInstances(ReadBufferFloats(InstanceVbo, out _));
+        }
+        return clone;
+    }
+
+    private static float[] ReadBufferFloats(int buffer, out long bytes)
+    {
+        GL.BindBuffer(BufferTarget.ArrayBuffer, buffer);
+        GL.GetBufferParameter(BufferTarget.ArrayBuffer, BufferParameterName.BufferSize, out bytes);
+        var data = new float[bytes / sizeof(float)];
+        GL.GetBufferSubData(BufferTarget.ArrayBuffer, IntPtr.Zero, new IntPtr(bytes), data);
+        return data;
+    }
+
     public void Dispose()
     {
         if (!_disposed)
@@ -908,9 +989,9 @@ public class GlMesh : IDisposable
             }
             else
             {
-                GL.DeleteVertexArray(Vao);
-                GL.DeleteBuffer(Vbo);
-                GL.DeleteBuffer(Ebo);
+                if (Vao != 0) GL.DeleteVertexArray(Vao);
+                if (Vbo != 0) GL.DeleteBuffer(Vbo);
+                if (Ebo != 0) GL.DeleteBuffer(Ebo);
             }
             if (LayerWeightVbo != 0) GL.DeleteBuffer(LayerWeightVbo);
             if (InstanceVbo != 0) GL.DeleteBuffer(InstanceVbo);

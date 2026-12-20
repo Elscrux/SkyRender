@@ -28,10 +28,15 @@ public partial class MainWindow : Window
     private SceneLoader? _loader;
     private CellEntry? _current;
     private bool _suppressSelection;
+    private bool _gridSnapEnabled;
+    private float _gridSnapStep = 256f;
+    private bool _syncingGridSnap;
 
     public MainWindow()
     {
         InitializeComponent();
+        _gridSnapEnabled = GridSnapBox.IsChecked == true;
+        _gridSnapStep = (float)(GridStepBox.Value ?? 256m);
         _log.Attach(action => Dispatcher.UIThread.Post(action), line => Overlay.Text = line is { Length: > 160 } ? line[..160] : line);
         // The inspector is bound, not shuffled from code: the view model holds the fields,
         // the XAML binds them two-way, and an edit asks for a push through the host API.
@@ -276,9 +281,31 @@ public partial class MainWindow : Window
         session.Updated += _ =>
         {
             var state = LandscapeToolbarStateOf(session.LandscapeTool);
-            if (state == lastState) return;
-            lastState = state;
-            Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
+            if (state != lastState)
+            {
+                lastState = state;
+                Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
+            }
+            // Ctrl+Q toggles snapping inside the session: mirror the gizmo's settings back
+            // into the toolbar controls (guarded so the write does not echo back a post).
+            bool snapEnabled = session.Gizmo.GridSnapEnabled;
+            float snapStep = session.Gizmo.GridSnapStep;
+            if (snapEnabled == _gridSnapEnabled && MathF.Abs(snapStep - _gridSnapStep) < 1e-3f) return;
+            _gridSnapEnabled = snapEnabled;
+            _gridSnapStep = snapStep;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _syncingGridSnap = true;
+                try
+                {
+                    GridSnapBox.IsChecked = snapEnabled;
+                    GridStepBox.Value = (decimal)snapStep;
+                }
+                finally
+                {
+                    _syncingGridSnap = false;
+                }
+            });
         };
 
         // A fresh session (each cell gets its own) takes the toolbar's grid snap settings.
@@ -401,9 +428,17 @@ public partial class MainWindow : Window
 
     /// <summary>A grid snap control changed (enable or step): posts the session's gizmo
     /// snap settings. One step size serves all three axes.</summary>
-    private void GridSnap_Changed(object? sender, RoutedEventArgs e) => ApplyGridSnapToSession();
+    private void GridSnap_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (_syncingGridSnap) return;
+        ApplyGridSnapToSession();
+    }
 
-    private void GridStep_Changed(object? sender, NumericUpDownValueChangedEventArgs e) => ApplyGridSnapToSession();
+    private void GridStep_Changed(object? sender, NumericUpDownValueChangedEventArgs e)
+    {
+        if (_syncingGridSnap) return;
+        ApplyGridSnapToSession();
+    }
 
     /// <summary>Pushes the toolbar's grid snap enable and step into the session's gizmo, on
     /// the GL thread (a new session starts with snapping off).</summary>
@@ -412,6 +447,8 @@ public partial class MainWindow : Window
         if (_viewportSession is not { } session) return;
         bool enabled = GridSnapBox.IsChecked == true;
         float step = (float)(GridStepBox.Value ?? 256m);
+        _gridSnapEnabled = enabled;
+        _gridSnapStep = step;
         session.Post(_ =>
         {
             session.Gizmo.GridSnapEnabled = enabled;

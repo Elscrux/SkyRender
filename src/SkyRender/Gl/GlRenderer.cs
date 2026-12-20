@@ -1834,6 +1834,11 @@ public class GlRenderer : IDisposable
     /// this toggle only decides whether they render.</summary>
     public bool ShowWater { get; set; } = true;
 
+    /// <summary>Draws the grass (instanced grass meshes, <see cref="GlMesh.IsGrass"/>).
+    /// Default true: the game-accurate view. While off grass meshes stay registered (so a
+    /// host can still toggle them back) and simply do not render.</summary>
+    public bool ShowGrass { get; set; } = true;
+
     /// <summary>Light the scene (ambient, directional, point lights, environment maps).
     /// Default true. Off renders every mesh fullbright — the finished albedo with no light
     /// shading — so an editor can read the geometry without the lighting.</summary>
@@ -4470,6 +4475,7 @@ public class GlRenderer : IDisposable
             if (mesh.IsEditorMarker && !ShowEditorMarkers) continue;
             if (mesh.IsInitiallyDisabled && !ShowDisabledRefs) continue;
             if (mesh.IsWater && !ShowWater) continue;
+            if (mesh.IsGrass && !ShowGrass) continue;
             if (!mesh.ShouldRender) continue;
             if (cull && !IsMeshInFrustum(mesh, frustum)) { CulledMain++; continue; }
             _visibleMain.Add(mesh);

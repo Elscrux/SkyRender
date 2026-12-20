@@ -105,6 +105,10 @@ public sealed class SceneNode
 
     private Matrix4? _modelRoot;
 
+    /// <summary>The model root transform a placement is composed against (null for a placed
+    /// reference, which does not take the model's root transform).</summary>
+    internal Matrix4? ModelRoot => _modelRoot;
+
     /// <summary>The animation player attached to this node, or null. The session advances
     /// it once per frame; the player applies its poses back through the shapes it targets
     /// (a NIF animation moves only the shapes under its animated nodes). The installer
@@ -373,6 +377,9 @@ public sealed class SceneGraph
     public void RestoreNode(SceneNode node)
     {
         _nodes[node.Id] = node;
+        // RemoveNode detached the node's change handler; re-attach it so a restored node's
+        // later edits still reach the graph and the host.
+        node.Changed += (_, args) => NodeChanged?.Invoke(args);
         NodeChanged?.Invoke(new NodeChangedEventArgs(node, NodeChangeKind.Added));
     }
 

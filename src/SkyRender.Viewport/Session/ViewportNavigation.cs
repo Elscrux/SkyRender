@@ -45,6 +45,38 @@ internal sealed class ViewportNavigation
     /// <summary>Orbit wheel zoom multiplier (1 = OrbitCamera's default ~10% per notch).</summary>
     public float ZoomSpeed { get; set; } = 1f;
 
+    /// <summary>Elevation used by <see cref="ToggleTopView"/>: just short of straight down,
+    /// where <see cref="OrbitCamera.GetViewMatrix"/>'s world-up vector degenerates.</summary>
+    public const float TopViewElevation = 89.9f;
+
+    /// <summary>True while the top-down view is active (north up on screen).</summary>
+    public bool TopViewActive { get; private set; }
+
+    private float _savedAzimuth;
+    private float _savedElevation;
+
+    /// <summary>Snaps to a straight-down view (azimuth 0, elevation just below 90° — north up
+    /// on screen) keeping the current target and distance; toggling back restores the previous
+    /// angle. Switches out of first-person first when needed.</summary>
+    public void ToggleTopView()
+    {
+        if (Mode != NavigationMode.Orbit) SetMode(NavigationMode.Orbit);
+        if (!TopViewActive)
+        {
+            _savedAzimuth = _camera.Azimuth;
+            _savedElevation = _camera.Elevation;
+            _camera.Azimuth = 0f;
+            _camera.Elevation = TopViewElevation;
+            TopViewActive = true;
+        }
+        else
+        {
+            _camera.Azimuth = _savedAzimuth;
+            _camera.Elevation = _savedElevation;
+            TopViewActive = false;
+        }
+    }
+
     public void SetMode(NavigationMode mode)
     {
         if (Mode == mode) return;

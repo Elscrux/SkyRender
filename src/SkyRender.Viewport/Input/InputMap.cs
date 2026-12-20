@@ -240,13 +240,22 @@ public sealed record InputOptions
         map.Bind(ViewportAction.ToggleDisabledRefs, ViewportKey.N);
         // B: show or hide the room bounds (placed RoomMarker / PortalMarker boxes).
         map.Bind(ViewportAction.ToggleRoomBounds, ViewportKey.B);
-        // J / L: water and lighting render toggles.
-        map.Bind(ViewportAction.ToggleWater, ViewportKey.J);
+        // Shift+G / Shift+W / L: grass, water and lighting render toggles.
+        map.Bind(ViewportAction.ToggleGrass, ViewportKey.G, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.ToggleWater, ViewportKey.W, ViewportModifiers.Shift);
         map.Bind(ViewportAction.ToggleLighting, ViewportKey.L);
         // G / R / T: the transform gizmo's move, rotate and scale modes.
         map.Bind(ViewportAction.TransformTranslate, ViewportKey.G);
         map.Bind(ViewportAction.TransformRotate, ViewportKey.R);
         map.Bind(ViewportAction.TransformScale, ViewportKey.T);
+        // Ctrl+T / Ctrl+Q: top view (plain T stays scale) and grid-snap toggle (plain Q
+        // stays fly-down); the more specific modifier binding wins while Ctrl is held.
+        map.Bind(ViewportAction.TopView, ViewportKey.T, ViewportModifiers.Control);
+        map.Bind(ViewportAction.ToggleGridSnap, ViewportKey.Q, ViewportModifiers.Control);
+        // Ctrl+C / Ctrl+V / Ctrl+D: copy, paste and duplicate the selection.
+        map.Bind(ViewportAction.CopySelection, ViewportKey.C, ViewportModifiers.Control);
+        map.Bind(ViewportAction.Paste, ViewportKey.V, ViewportModifiers.Control);
+        map.Bind(ViewportAction.DuplicateSelection, ViewportKey.D, ViewportModifiers.Control);
         // H / Ctrl+H / Shift+H / Delete / F / Ctrl+Z / Ctrl+Y: toggle the selection's hidden
         // state, unhide everything, delete the selection, snap it to the ground, undo, redo.
         map.Bind(ViewportAction.ToggleSelectionHidden, ViewportKey.H);

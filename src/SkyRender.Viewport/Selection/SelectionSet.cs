@@ -8,11 +8,9 @@ public sealed record SelectionChangedEventArgs(IReadOnlyCollection<ulong> Added,
 /// <summary>The session's selection state: which scene nodes are selected, which one the
 /// pointer hovers, and the highlight write-through to the renderer's outline pass
 /// (silhouette rims, not wireframes). Selection is node-level; a node's pickable shapes
-/// outline, unless the node carries any editor-marker mesh (a NIF EditorMarker pick
-/// handle, a marker gizmo, a marker reference's model, an effect bounds box) — those
-/// models stay selectable through their marker but get no outline at all. A trigger box
-/// is the exception among the editor-gated meshes: it is the reference's own primitive,
-/// so it outlines like any other object.</summary>
+/// outline, including editor markers (synthetic marker boxes, marker reference models,
+/// teleport boards, NIF EditorMarker handles) and trigger boxes. Shapes marked
+/// non-pickable (effect-shader mist, fog, glow) never outline.</summary>
 public sealed class SelectionSet
 {
     private readonly SceneGraph _graph;

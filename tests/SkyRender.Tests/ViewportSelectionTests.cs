@@ -1246,38 +1246,68 @@ public class ViewportSelectionTests
         rows.Should().Contain(r => r.Action == "Undo" && r.Keys.Contains("Ctrl+Z"));
         rows.Should().Contain(r => r.Action == "Redo" && r.Keys.Contains("Ctrl+Y"));
         rows.Should().Contain(r => r.Action == "Toggle room bounds" && r.Keys.Contains("B"));
-        rows.Should().Contain(r => r.Action == "Toggle water" && r.Keys.Contains("J"));
+        rows.Should().Contain(r => r.Action == "Toggle water" && r.Keys.Contains("Shift+W"));
+        rows.Should().Contain(r => r.Action == "Toggle grass" && r.Keys.Contains("Shift+G"));
         rows.Should().Contain(r => r.Action == "Toggle lighting" && r.Keys.Contains("L"));
+        rows.Should().Contain(r => r.Action == "Toggle grid snap" && r.Keys.Contains("Ctrl+Q"));
+        rows.Should().Contain(r => r.Action == "Top view" && r.Keys.Contains("Ctrl+T"));
+        rows.Should().Contain(r => r.Action == "Scale (gizmo)" && r.Keys.Contains("T"));
+        rows.Should().Contain(r => r.Action == "Copy" && r.Keys.Contains("Ctrl+C"));
+        rows.Should().Contain(r => r.Action == "Paste" && r.Keys.Contains("Ctrl+V"));
+        rows.Should().Contain(r => r.Action == "Duplicate" && r.Keys.Contains("Ctrl+D"));
         session.Dispose();
     }
 
     [Theory]
-    [InlineData(ViewportKey.J, "ShowWater")]
-    [InlineData(ViewportKey.L, "Lighting")]
-    [InlineData(ViewportKey.B, "ShowRoomBounds")]
-    public void Session_RenderToggles_FlipTheViewOption(ViewportKey key, string option)
+    [InlineData(ViewportKey.W, ViewportModifiers.Shift, "ShowWater")]
+    [InlineData(ViewportKey.G, ViewportModifiers.Shift, "ShowGrass")]
+    [InlineData(ViewportKey.L, ViewportModifiers.None, "Lighting")]
+    [InlineData(ViewportKey.B, ViewportModifiers.None, "ShowRoomBounds")]
+    public void Session_RenderToggles_FlipTheViewOption(ViewportKey key, ViewportModifiers modifiers, string option)
     {
         var session = NewSelectionSession(out _, out _);
         var sink = Sink(session);
         var before = option switch
         {
             "ShowWater" => session.Options.ShowWater,
+            "ShowGrass" => session.Options.ShowGrass,
             "ShowRoomBounds" => session.Options.ShowRoomBounds,
             _ => session.Options.Lighting,
         };
-
+        bool shift = modifiers.HasFlag(ViewportModifiers.Shift);
+        if (shift) sink.KeyDown(ViewportKey.LeftShift);
         sink.KeyDown(key);
         session.Update(0.016f, Width, Height);
         sink.KeyUp(key);
+        if (shift) sink.KeyUp(ViewportKey.LeftShift);
         session.Update(0.016f, Width, Height);
 
         var after = option switch
         {
             "ShowWater" => session.Options.ShowWater,
+            "ShowGrass" => session.Options.ShowGrass,
             "ShowRoomBounds" => session.Options.ShowRoomBounds,
             _ => session.Options.Lighting,
         };
         after.Should().Be(!before, $"{key} flips the {option} view option");
+        if (option == "ShowGrass") session.Renderer.ShowGrass.Should().BeFalse("the grass toggle gates the grass meshes");
+        if (option == "ShowWater") session.Renderer.ShowWater.Should().BeFalse("the water toggle gates the water meshes");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_PlainJ_NoLongerTogglesWater()
+    {
+        var session = NewSelectionSession(out _, out _);
+        var sink = Sink(session);
+        bool before = session.Options.ShowWater;
+
+        sink.KeyDown(ViewportKey.J);
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.J);
+        session.Update(0.016f, Width, Height);
+
+        session.Options.ShowWater.Should().Be(before, "water moved to Shift+W");
         session.Dispose();
     }
 
@@ -1285,8 +1315,9 @@ public class ViewportSelectionTests
     public void ViewOptions_Apply_ReachesTheRendererToggles()
     {
         using var renderer = new GlRenderer();
-        new ViewOptions { ShowWater = false, Lighting = false }.Apply(renderer);
+        new ViewOptions { ShowWater = false, ShowGrass = false, Lighting = false }.Apply(renderer);
         renderer.ShowWater.Should().BeFalse("the water toggle gates the water meshes");
+        renderer.ShowGrass.Should().BeFalse("the grass toggle gates the grass meshes");
         renderer.EnableLighting.Should().BeFalse("the lighting toggle renders fullbright");
     }
 

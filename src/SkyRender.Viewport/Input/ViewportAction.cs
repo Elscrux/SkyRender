@@ -55,7 +55,7 @@ public enum ViewportAction
     ToggleRoomBounds,
 
     /// <summary>One-shot: show or hide the water surfaces. The session flips
-    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to J by default.</summary>
+    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to Shift+W by default.</summary>
     ToggleWater,
 
     /// <summary>One-shot: light the scene or render it fullbright (the finished albedo, no
@@ -101,4 +101,27 @@ public enum ViewportAction
     /// <summary>One-shot: grow the landscape brush's radius (hold to repeat). Bound to
     /// Plus by default.</summary>
     LandscapeBrushLarger,
+
+    /// <summary>One-shot: snapshot the selected nodes onto the session's clipboard (no scene
+    /// change, no undo step). Bound to Ctrl+C by default.</summary>
+    CopySelection,
+    /// <summary>One-shot: add the clipboard's nodes to the scene at the current anchor
+    /// (the selection pivot, else the orbit anchor, else the camera target), keeping each
+    /// node's offset from the copied group's origin, rotation and scale. Undoable. Bound to
+    /// Ctrl+V by default.</summary>
+    Paste,
+    /// <summary>One-shot: add copies of the selected nodes to the scene at the selection's
+    /// own pivot, keeping their relative offsets, rotation and scale. Undoable. Bound to
+    /// Ctrl+D by default.</summary>
+    DuplicateSelection,
+    /// <summary>One-shot: toggle the transform gizmo's grid snapping. The session flips
+    /// <see cref="Editing.TransformGizmo.GridSnapEnabled"/>. Bound to Ctrl+Q by default.</summary>
+    ToggleGridSnap,
+    /// <summary>One-shot: toggle a straight-down top view of the current target (north up on
+    /// screen, same target and distance). Pressing again restores the previous angle. Bound
+    /// to Ctrl+T by default (plain T stays <see cref="TransformScale"/>).</summary>
+    TopView,
+    /// <summary>One-shot: show or hide the instanced grass. The session flips
+    /// <see cref="Session.ViewOptions.ShowGrass"/>. Bound to Shift+G by default.</summary>
+    ToggleGrass,
 }

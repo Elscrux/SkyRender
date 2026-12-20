@@ -104,6 +104,8 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     public OrbitCamera Camera => _navigation.Camera;
     /// <summary>How the user moves through the view.</summary>
     public NavigationMode NavigationMode { get => _navigation.Mode; set => _navigation.SetMode(value); }
+    /// <summary>True while the straight-down top view (Ctrl+T) is active.</summary>
+    public bool TopViewActive => _navigation.TopViewActive;
     /// <summary>Fly speed in world units per second (Shift multiplies it while held; the wheel
     /// scales it in first person).</summary>
     public float FlySpeed { get => _navigation.FlySpeed; set => _navigation.FlySpeed = value; }
@@ -196,6 +198,170 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     private List<(BoxFaceHandle Handle, Vector3 Center, Vector3 Normal)> _boundsHandleViews = [];
     private BoxFaceHandle? _boundsHover;
     private BoundsDrag? _boundsDrag;
+
+    // ---- clipboard (copy / paste / duplicate) ----
+
+    private List<ClipboardNode>? _clipboard;
+    private ulong _nextPastedNodeId = 0x8000_0000_0000_0000UL;
+
+    /// <summary>How many nodes the clipboard holds.</summary>
+    public int ClipboardCount => _clipboard?.Count ?? 0;
+
+    /// <summary>Snapshots the selected nodes that carry a placement onto the clipboard (no
+    /// scene change, no undo step). Each shape is cloned as a template, so later edits to the
+    /// originals never reach a paste. Returns the number of nodes copied. GL thread when the
+    /// meshes are GPU-backed (cloning reads the GPU buffers).</summary>
+    public int CopySelection()
+    {
+        if (Scene is not { } scene || Selection is not { } selection) return 0;
+        var selected = PlacedNodes(scene, selection);
+        if (selected.Count == 0) return 0;
+        var origin = GroupOrigin(selected);
+        var entries = selected.Select(node => SnapshotNode(node, origin)).ToList();
+        ClearClipboard();
+        _clipboard = entries;
+        return entries.Count;
+    }
+
+    /// <summary>Adds the clipboard's nodes to the scene at the current anchor — the selection
+    /// pivot when something is selected, else the orbit anchor, else the camera target — each
+    /// keeping its offset from the copied group's origin, its rotation and its scale. The
+    /// pasted nodes become the selection and the edit is undoable. Returns the created nodes
+    /// (empty when the clipboard is empty). GL thread when the meshes are GPU-backed.</summary>
+    public IReadOnlyList<SceneNode> PasteClipboard()
+    {
+        if (_clipboard is not { Count: > 0 } entries || Scene is null || Selection is not { } selection)
+            return [];
+        var anchorWorld = PasteAnchorWorld();
+        var created = InstantiateClipboard(entries, anchorWorld);
+        if (created.Count == 0) return [];
+        PushEdit(new AddNodesEdit(created, created.Count == 1
+            ? $"Paste {created[0].Label}"
+            : $"Paste {created.Count} objects"));
+        selection.Replace(created.Select(n => n.Id));
+        _navigation.OrbitAnchor = SelectionPivot(selection);
+        return created;
+    }
+
+    /// <summary>Adds copies of the selected placed nodes to the scene at the selection's own
+    /// pivot, keeping their relative offsets, rotation and scale (so a single object copies in
+    /// place, a group keeps its layout). The copies become the selection and the edit is
+    /// undoable; the clipboard is untouched. Returns the created nodes. GL thread when the
+    /// meshes are GPU-backed.</summary>
+    public IReadOnlyList<SceneNode> DuplicateSelection()
+    {
+        if (Scene is not { } scene || Selection is not { } selection) return [];
+        var selected = PlacedNodes(scene, selection);
+        if (selected.Count == 0) return [];
+        var origin = GroupOrigin(selected);
+        var entries = selected.Select(node => SnapshotNode(node, origin)).ToList();
+        try
+        {
+            var created = InstantiateClipboard(entries, origin);
+            if (created.Count == 0) return [];
+            PushEdit(new AddNodesEdit(created, created.Count == 1
+                ? $"Duplicate {created[0].Label}"
+                : $"Duplicate {created.Count} objects"));
+            selection.Replace(created.Select(n => n.Id));
+            _navigation.OrbitAnchor = SelectionPivot(selection);
+            return created;
+        }
+        finally
+        {
+            foreach (var entry in entries) entry.Dispose();
+        }
+    }
+
+    private void ClearClipboard()
+    {
+        if (_clipboard is null) return;
+        foreach (var entry in _clipboard) entry.Dispose();
+        _clipboard = null;
+    }
+
+    private static List<SceneNode> PlacedNodes(SceneGraph scene, SelectionSet selection)
+    {
+        var nodes = new List<SceneNode>();
+        foreach (var id in selection.Nodes)
+            if (scene.Find(id) is { Placement: not null } node) nodes.Add(node);
+        return nodes;
+    }
+
+    private static System.Numerics.Vector3 GroupOrigin(List<SceneNode> nodes)
+    {
+        var sum = System.Numerics.Vector3.Zero;
+        foreach (var node in nodes) sum += node.Placement!.Position;
+        return sum / nodes.Count;
+    }
+
+    private System.Numerics.Vector3 PasteAnchorWorld()
+    {
+        Vector3? meshAnchor = Selection is { } selection ? SelectionPivot(selection) : null;
+        meshAnchor ??= _navigation.OrbitAnchor ?? Camera.Target;
+        return SkyRender.World.ReferencePlacement.ToWorldSpace(meshAnchor.Value);
+    }
+
+    private static ClipboardNode SnapshotNode(SceneNode node, System.Numerics.Vector3 origin)
+    {
+        var placement = node.Placement!;
+        return new ClipboardNode
+        {
+            Label = node.Label,
+            Kind = node.Kind,
+            Tag = node.Tag,
+            Offset = placement.Position - origin,
+            RotationRadians = placement.RotationRadians,
+            Scale = placement.Scale,
+            Bounds = node.Bounds,
+            Visible = node.Visible,
+            Selectable = node.Selectable,
+            ModelRoot = node.ModelRoot,
+            Animations = node.Animations.ToList(),
+            CurrentAnimation = node.CurrentAnimation,
+            Shapes = node.Shapes.Select(s => new ClipboardNode.Shape
+            {
+                Template = s.Mesh.Clone(),
+                Label = s.Label,
+                Pickable = s.Pickable,
+                PickEdges = s.PickEdges,
+                AnimationChain = s.AnimationChain,
+            }).ToList(),
+        };
+    }
+
+    private List<SceneNode> InstantiateClipboard(List<ClipboardNode> entries, System.Numerics.Vector3 anchorWorld)
+    {
+        var scene = Scene!;
+        var created = new List<SceneNode>(entries.Count);
+        foreach (var entry in entries)
+        {
+            ulong id = NextPastedNodeId(scene);
+            var node = scene.AddNode(id, entry.Label, entry.Kind, entry.Tag);
+            node.Selectable = entry.Selectable;
+            if (!entry.Visible) node.Visible = false;
+            foreach (var shape in entry.Shapes)
+            {
+                var mesh = shape.Template.Clone();
+                _renderer.AddMesh(mesh);
+                var added = node.AddShape(mesh, shape.Label);
+                added.Pickable = shape.Pickable;
+                added.PickEdges = shape.PickEdges;
+                added.AnimationChain = shape.AnimationChain;
+            }
+            if (entry.Bounds is { } bounds) node.SetBounds(bounds);
+            if (entry.Animations.Count > 0) node.SetAnimations(entry.Animations);
+            node.SetPlacement(new NodePlacement(entry.Offset + anchorWorld, entry.RotationRadians, entry.Scale), entry.ModelRoot);
+            if (entry.CurrentAnimation is { } clip) node.PlayAnimation(clip);
+            created.Add(node);
+        }
+        return created;
+    }
+
+    private ulong NextPastedNodeId(SceneGraph scene)
+    {
+        while (scene.Find(_nextPastedNodeId) is not null) _nextPastedNodeId++;
+        return _nextPastedNodeId++;
+    }
 
     // ---- undo / redo ----
 
@@ -1026,11 +1192,19 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         // from the editor markers they are placed as.
         if (ConsumeTrigger(ViewportAction.ToggleRoomBounds))
             ApplyView(options => options with { ShowRoomBounds = !options.ShowRoomBounds });
-        // J / L: water and lighting render toggles, the same way.
+        // Shift+G / Shift+W / L: grass, water and lighting render toggles, the same way.
+        if (ConsumeTrigger(ViewportAction.ToggleGrass))
+            ApplyView(options => options with { ShowGrass = !options.ShowGrass });
         if (ConsumeTrigger(ViewportAction.ToggleWater))
             ApplyView(options => options with { ShowWater = !options.ShowWater });
         if (ConsumeTrigger(ViewportAction.ToggleLighting))
             ApplyView(options => options with { Lighting = !options.Lighting });
+        // Ctrl+Q: grid snapping toggle for the transform gizmo.
+        if (ConsumeTrigger(ViewportAction.ToggleGridSnap))
+            Gizmo.GridSnapEnabled = !Gizmo.GridSnapEnabled;
+        // Ctrl+T: straight-down top view (plain T stays the scale mode).
+        if (ConsumeTrigger(ViewportAction.TopView))
+            _navigation.ToggleTopView();
 
         // H: toggle the selection's hidden state (hide when visible, unhide when hidden).
         // The selection persists, so pressing H again brings the same nodes back; the host
@@ -1051,6 +1225,10 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         if (ConsumeTrigger(ViewportAction.UnhideAll) && Scene is { } scene)
             foreach (var node in scene.Nodes)
                 if (!node.Visible) node.Visible = true;
+        // Ctrl+C / Ctrl+V / Ctrl+D: copy, paste and duplicate the selection.
+        if (ConsumeTrigger(ViewportAction.CopySelection)) CopySelection();
+        if (ConsumeTrigger(ViewportAction.Paste)) PasteClipboard();
+        if (ConsumeTrigger(ViewportAction.DuplicateSelection)) DuplicateSelection();
         // Delete: remove the selected nodes and their meshes (the host syncs the record
         // deletion from the Removed event). Undoable.
         if (ConsumeTrigger(ViewportAction.DeleteSelection) && Selection is { } delSelection && Scene is { } delScene)
@@ -1365,6 +1543,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        ClearClipboard();
         Selection?.RestoreAll();
         if (Debug is { } debug) _renderer.Overlays.Remove(debug);
         if (_ownsRenderer) _renderer.Dispose();
