@@ -14,17 +14,23 @@ public static class FlowmapDds
         stream.Write(map.Encode());
     }
 
+    /// <summary>The 128-byte legacy DDS header, identical to the kit's FlowTemplate.dds header:
+    /// the pixel format starts at 76 (its 32-byte size, then flags, FourCC, 32 bpp, the RGBA
+    /// masks), and the caps close the struct at 108.</summary>
     private static byte[] Header()
     {
         var h = new byte[128];
         WriteInt(h, 0, 0x20534444);          // "DDS "
         WriteInt(h, 4, 124);                 // header size
-        WriteInt(h, 8, 0x0000100F);          // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT
+        WriteInt(h, 8, 0x0002100F);          // CAPS | HEIGHT | WIDTH | PITCH | PIXELFORMAT | MIPMAPCOUNT
         WriteInt(h, 12, WaterFlowmap.Size);  // height
         WriteInt(h, 16, WaterFlowmap.Size);  // width
         WriteInt(h, 20, WaterFlowmap.Size * 4);  // pitch
-        WriteInt(h, 80, 32);                 // pixel format size
-        WriteInt(h, 84, 0x41);               // DDPF_ALPHAPIXELS | DDPF_RGB
+        WriteInt(h, 24, 1);                  // depth
+        WriteInt(h, 28, 1);                  // mipmap count
+        WriteInt(h, 76, 32);                 // pixel format size (ddspf.dwSize)
+        WriteInt(h, 80, 0x41);               // DDPF_ALPHAPIXELS | DDPF_RGB
+        WriteInt(h, 84, 0);                  // FourCC (none: uncompressed)
         WriteInt(h, 88, 32);                 // bits per pixel
         WriteInt(h, 92, 0x00FF0000);         // R mask
         WriteInt(h, 96, 0x0000FF00);         // G mask
