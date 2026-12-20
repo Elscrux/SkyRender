@@ -1012,6 +1012,10 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         // N: show or hide the initially disabled references, the same way.
         if (ConsumeTrigger(ViewportAction.ToggleDisabledRefs))
             ApplyView(options => options with { ShowDisabledRefs = !options.ShowDisabledRefs });
+        // B: show or hide the room bounds (placed RoomMarker / PortalMarker boxes), apart
+        // from the editor markers they are placed as.
+        if (ConsumeTrigger(ViewportAction.ToggleRoomBounds))
+            ApplyView(options => options with { ShowRoomBounds = !options.ShowRoomBounds });
         // J / L: water and lighting render toggles, the same way.
         if (ConsumeTrigger(ViewportAction.ToggleWater))
             ApplyView(options => options with { ShowWater = !options.ShowWater });
@@ -1175,7 +1179,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             }
             else
             {
-                var picks = ViewportPicker.PickArea(Scene!, Camera, _areaStart, (state.MouseX, state.MouseY), viewportWidth, viewportHeight, _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs);
+                var picks = ViewportPicker.PickArea(Scene!, Camera, _areaStart, (state.MouseX, state.MouseY), viewportWidth, viewportHeight, _pickFilter, Options.ShowEditorMarkers, Options.ShowDisabledRefs, Options.ShowRoomBounds);
                 var ids = picks.Select(p => p.Node.Id).Distinct().ToList();
                 if (ids.Count > 0)
                 {
@@ -1216,7 +1220,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
     /// Ctrl+click all go through here, so what hovers is exactly what a click selects.</summary>
     private ViewportPick? PickAt(float x, float y, int viewportWidth, int viewportHeight) =>
         ViewportPicker.Pick(Scene!, RayAt(x, y, viewportWidth, viewportHeight), _pickFilter,
-            Options.ShowEditorMarkers, Options.ShowDisabledRefs, PixelScaleAt(viewportHeight));
+            Options.ShowEditorMarkers, Options.ShowDisabledRefs, PixelScaleAt(viewportHeight), Options.ShowRoomBounds);
 
     /// <summary>The rubber-band rectangle as four overlay lines, unprojected to a plane at
     /// the pivot's distance so it sits in the scene (the debug-draw feature draws it).</summary>

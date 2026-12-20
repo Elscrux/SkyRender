@@ -37,6 +37,19 @@ internal sealed record PlacedMarker(string Label, Vector3 Position, Vector3 Rota
 /// trigger reference's own FormKey, so the host API can register and address it.</summary>
 internal sealed record PlacedTrigger(Vector3 Position, Vector3 Rotation, Vector3 HalfExtents, Vector3 Color, string Label, bool InitiallyDisabled = false, FormKey? Key = null);
 
+/// <summary>One placed room bound: a <c>RoomMarker</c> or <c>PortalMarker</c> reference and
+/// its primitive box (XPRM) — the cell's rooms-and-portals data, which the Creation Kit
+/// draws and the game never does. <see cref="IsPortal"/> is true for a PortalMarker (a
+/// doorway between rooms); <see cref="Color"/> is the primitive's colour when it carries
+/// one, else the CK-ish default for the kind. Drawn as a wireframe outline and picked on
+/// its edges only, under the viewport's own room-bounds toggle
+/// (<see cref="SkyRender.Viewport.Session.ViewOptions.ShowRoomBounds"/>) rather than the
+/// editor-markers one. <see cref="InitiallyDisabled"/>: see
+/// <see cref="PlacedModel"/>. <see cref="Key"/> is the reference's own FormKey, so the host
+/// API can register and address it.</summary>
+internal sealed record PlacedRoomBound(Vector3 Position, Vector3 Rotation, Vector3 HalfExtents, Vector3 Color,
+    bool IsPortal, string Label, bool InitiallyDisabled = false, FormKey? Key = null);
+
 /// <summary>One incoming teleport, read from the game's teleport index: a load door in another
 /// cell whose destination lands in the drawn cell. <see cref="Position"/>/<see cref="Rotation"/>
 /// are the arrival point (the XTEL data of the source door); the marker draws there while the
@@ -75,6 +88,7 @@ internal sealed class SceneData
     public List<PlacedModel> Models { get; } = new();
     public List<PlacedMarker> Markers { get; } = new();
     public List<PlacedTrigger> Triggers { get; } = new();
+    public List<PlacedRoomBound> RoomBounds { get; } = new();
     public List<PlacedTeleport> Teleports { get; } = new();
     public List<PlacedDecal> Decals { get; } = new();
     public List<PlacedLight> Lights { get; } = new();

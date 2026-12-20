@@ -1127,6 +1127,7 @@ public class ViewportSelectionTests
         rows.Should().Contain(r => r.Action == "Snap to ground" && r.Keys.Contains("F"));
         rows.Should().Contain(r => r.Action == "Undo" && r.Keys.Contains("Ctrl+Z"));
         rows.Should().Contain(r => r.Action == "Redo" && r.Keys.Contains("Ctrl+Y"));
+        rows.Should().Contain(r => r.Action == "Toggle room bounds" && r.Keys.Contains("B"));
         rows.Should().Contain(r => r.Action == "Toggle water" && r.Keys.Contains("J"));
         rows.Should().Contain(r => r.Action == "Toggle lighting" && r.Keys.Contains("L"));
         session.Dispose();
@@ -1135,6 +1136,7 @@ public class ViewportSelectionTests
     [Theory]
     [InlineData(ViewportKey.J, "ShowWater")]
     [InlineData(ViewportKey.L, "Lighting")]
+    [InlineData(ViewportKey.B, "ShowRoomBounds")]
     public void Session_RenderToggles_FlipTheViewOption(ViewportKey key, string option)
     {
         var session = NewSelectionSession(out _, out _);
@@ -1142,6 +1144,7 @@ public class ViewportSelectionTests
         var before = option switch
         {
             "ShowWater" => session.Options.ShowWater,
+            "ShowRoomBounds" => session.Options.ShowRoomBounds,
             _ => session.Options.Lighting,
         };
 
@@ -1153,6 +1156,7 @@ public class ViewportSelectionTests
         var after = option switch
         {
             "ShowWater" => session.Options.ShowWater,
+            "ShowRoomBounds" => session.Options.ShowRoomBounds,
             _ => session.Options.Lighting,
         };
         after.Should().Be(!before, $"{key} flips the {option} view option");
@@ -1928,6 +1932,60 @@ public class ViewportSelectionTests
         session.Dispose();
     }
 
+    [Fact]
+    public void Picker_RoomBoundShapesArePickableOnlyWhenIncluded()
+    {
+        using var renderer = new GlRenderer();
+        var graph = new SceneGraph(renderer);
+        var node = graph.AddNode(1, "room bounds", NodeKind.Marker);
+        node.AddShape(TriangleMesh(0f), "room bounds").Mesh.IsRoomBound = true;
+        var camera = CameraLookingAtOrigin();
+        var ray = ViewportPicker.RayFromScreen(camera, Width / 2f, Height / 2f, Width, Height);
+
+        // Room bounds shown (the toggle on): the bound is a pick handle.
+        ViewportPicker.Pick(graph, ray, includeRoomBounds: true)!.Node.Id.Should().Be(1ul);
+
+        // Hidden (the default): the bound must not swallow clicks either.
+        ViewportPicker.Pick(graph, ray, includeRoomBounds: false).Should().BeNull();
+        ViewportPicker.PickArea(graph, camera, (0, 0), (Width, Height), Width, Height,
+            includeRoomBounds: false).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Session_RoomBoundNodesPickOnlyWhileRoomBoundsAreShown()
+    {
+        var session = NewSelectionSession(out _, out _);
+        var sink = Sink(session);
+        var bound = session.Scene!.AddNode(9, "RoomMarker", NodeKind.Marker);
+        var boundMesh = TriangleMesh(0f);
+        boundMesh.ModelTransform = Matrix4.CreateTranslation(20f, 0f, 0f);
+        // The installer flags every room-bound mesh IsRoomBound; the pick gate is shape-level.
+        bound.AddShape(boundMesh, null).Mesh.IsRoomBound = true;
+
+        // Room bounds hidden (the default): a click on the bound selects nothing.
+        sink.PointerMove(670f, Height / 2f);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        session.Selection!.Nodes.Should().NotContain(9ul);
+
+        // Room bounds shown (B): the same click selects the bound.
+        sink.KeyDown(ViewportKey.B);
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.B);
+        session.Update(0.016f, Width, Height);
+        session.Options.ShowRoomBounds.Should().BeTrue();
+
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        session.Selection.Nodes.Should().Contain(9ul);
+        session.Dispose();
+    }
+
+    [Fact]
     public void Session_MarkerNodesPickOnlyWhileMarkersAreShown()
     {
         var session = NewSelectionSession(out _, out _);

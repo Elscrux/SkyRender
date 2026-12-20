@@ -137,14 +137,18 @@ internal sealed class CellViewport : SkyRenderGlControl
         _viewport.TeleportMarkerActivated += link => TeleportActivated?.Invoke(link);
         SessionReady?.Invoke(_viewport);
 
-        // The bounds boxes (effect-only references' pick handles) are drawn as depth-tested
-        // wireframe outlines by this overlay — their meshes are CPU-only pick volumes the
-        // renderer never draws. Registered FIRST: the session's debug overlay is in the
-        // list already, and its surface pass clears the depth buffer (gizmos draw over
-        // everything), so a depth-tested overlay after it would find no scene depth left
-        // and every box would draw through the world the moment a selection shows the
-        // gizmo. First in the list, the scene's depth buffer is still intact.
+        // The bounds boxes (effect-only references' pick handles) and the room bounds
+        // (placed RoomMarker / PortalMarker boxes) are drawn as wireframe outlines by these
+        // overlays — their meshes are CPU-only pick volumes the renderer never draws.
+        // Registered FIRST: the session's debug overlay is in the list already, and its
+        // surface pass clears the depth buffer (gizmos draw over everything), so the
+        // depth-tested bounds overlay after it would find no scene depth left and every box
+        // would draw through the world the moment a selection shows the gizmo. First in the
+        // list, the scene's depth buffer is still intact. (The room bounds draw over the
+        // scene by design — their boxes sit inside walls — but staying ahead of the debug
+        // pass costs nothing.)
         _renderer.Overlays.Insert(0, new EffectBoundsOverlay(_viewport));
+        _renderer.Overlays.Insert(1, new RoomBoundsOverlay(_viewport));
 
         // The debounced flowmap refresh paints into the texture the water mesh samples.
         // The texture manager belongs to whichever install path is live (the single-cell

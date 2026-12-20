@@ -40,6 +40,15 @@ internal sealed class CellWalk
     /// <summary>The engine's default landscape texture (sDefaultLandDiffuseTexture): what it draws
     /// for a quadrant with no base layer and for a layer whose texture is zero.</summary>
     private const string DefaultLandDiffuse = @"textures\landscape\dirt02.dds";
+    /// <summary>The base statics a room's bounds and its portals are placed as (the CK's
+    /// rooms-and-portals editor). Their reference carries an XPRM primitive: a box for the
+    /// room, a thin doorway box for the portal.</summary>
+    private const string RoomMarkerEditorId = "RoomMarker";
+    private const string PortalMarkerEditorId = "PortalMarker";
+    /// <summary>Room bounds fall back to the colour RoomMarker placements carry in their XPRM
+    /// (0, 128, 255 — blue); portal placements carry no colour, so they get the CK-ish amber.</summary>
+    private static readonly Vector3 RoomBoundColor = new(0f, 128f / 255f, 1f);
+    private static readonly Vector3 PortalBoundColor = new(1f, 0.85f, 0.2f);
     /// <summary>The weather used when neither region nor climate names one.</summary>
     private const string FallbackWeather = "SkyrimClear";
     /// <summary>The hour the sun is placed for; before 5 or from 21 the weather's night colours are used.</summary>
@@ -162,6 +171,18 @@ internal sealed class CellWalk
             // the primitive's CK colour, sized by its half extents.
             if (r.TriggerHalfExtents is { } halfExtents)
             {
+                // A RoomMarker or PortalMarker placement is the cell's rooms-and-portals
+                // data (the room's bounds, or the portal through the wall), not a trigger:
+                // the viewport draws and picks it under its own room-bounds toggle, apart
+                // from the editor markers the marker toggle covers.
+                if (IsRoomBoundBase(label, out bool portal))
+                {
+                    var color = r.TriggerColor is { } c && c != Vector3.Zero
+                        ? c : portal ? PortalBoundColor : RoomBoundColor;
+                    scene.RoomBounds.Add(new PlacedRoomBound(r.Position, r.Rotation, halfExtents,
+                        color, portal, label, disabled, r.Key));
+                    continue;
+                }
                 scene.Triggers.Add(new PlacedTrigger(r.Position, r.Rotation, halfExtents,
                     r.TriggerColor ?? Vector3.One, label, disabled, r.Key));
             }
@@ -888,6 +909,14 @@ internal sealed class CellWalk
 
     private static (int X, int Y) GridOf(Vector3 p)
         => ((int)MathF.Floor(p.X / TerrainCell.CellSize), (int)MathF.Floor(p.Y / TerrainCell.CellSize));
+
+    /// <summary>Whether a base's EditorID is one of the two room-bound statics: a room's
+    /// bounds (<c>RoomMarker</c>) or the portal through its wall (<c>PortalMarker</c>).</summary>
+    private static bool IsRoomBoundBase(string label, out bool portal)
+    {
+        portal = string.Equals(label, PortalMarkerEditorId, StringComparison.OrdinalIgnoreCase);
+        return portal || string.Equals(label, RoomMarkerEditorId, StringComparison.OrdinalIgnoreCase);
+    }
 
     // ---- editor marker fallbacks -----------------------------------------------------------------
 

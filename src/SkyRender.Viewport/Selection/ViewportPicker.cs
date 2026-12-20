@@ -65,13 +65,15 @@ public static class ViewportPicker
     /// depth, via <paramref name="pixelWorldAtUnitDepth"/>), so the nearest shape along the
     /// ray wins.
     /// Editor-marker shapes (<see cref="GlMesh.IsEditorMarker"/>) are pickable only while
-    /// <paramref name="includeEditorMarkers"/> is set, and initially-disabled shapes
+    /// <paramref name="includeEditorMarkers"/> is set, initially-disabled shapes
     /// (<see cref="GlMesh.IsInitiallyDisabled"/>) only while <paramref
-    /// name="includeDisabledRefs"/> is set — the viewport passes its view toggles, so
-    /// hidden markers and hidden disabled references cannot be picked either.</summary>
+    /// name="includeDisabledRefs"/> is set, and room-bound shapes
+    /// (<see cref="GlMesh.IsRoomBound"/>) only while <paramref name="includeRoomBounds"/> is
+    /// set — the viewport passes its view toggles, so hidden markers, hidden disabled
+    /// references and hidden room bounds cannot be picked either.</summary>
     public static ViewportPick? Pick(SceneGraph scene, in Ray ray, Func<SceneNode, bool>? filter = null,
         bool includeEditorMarkers = true, bool includeDisabledRefs = true,
-        float pixelWorldAtUnitDepth = DefaultPixelScale)
+        float pixelWorldAtUnitDepth = DefaultPixelScale, bool includeRoomBounds = true)
     {
         ViewportPick? best = null;
         foreach (var node in scene.Nodes)
@@ -82,6 +84,7 @@ public static class ViewportPicker
                 if (shape.Mesh.IsHiddenByHost || !shape.Pickable) continue;
                 if (!includeEditorMarkers && shape.Mesh.IsEditorMarker) continue;
                 if (!includeDisabledRefs && shape.Mesh.IsInitiallyDisabled) continue;
+                if (!includeRoomBounds && shape.Mesh.IsRoomBound) continue;
                 float distance;
                 Vector3 point;
                 bool hit = shape.PickEdges
@@ -105,10 +108,12 @@ public static class ViewportPicker
     /// sphere overlaps the rectangle — there is nothing finer to test. Wireframe-picked
     /// shapes (<see cref="SceneShape.PickEdges"/>) overlap only where a projected box edge
     /// is in (or within <see cref="EdgePickTolerancePx"/> of) the rectangle. Every pickable
-    /// shape takes part in the same distance order.</summary>
+    /// shape takes part in the same distance order. The include flags are <see cref="Pick"/>'s:
+    /// editor markers, initially-disabled references and room bounds each take part only
+    /// while their view toggle is on.</summary>
     public static IReadOnlyList<ViewportPick> PickArea(SceneGraph scene, OrbitCamera camera,
         (float X, float Y) from, (float X, float Y) to, int width, int height, Func<SceneNode, bool>? filter = null,
-        bool includeEditorMarkers = true, bool includeDisabledRefs = true)
+        bool includeEditorMarkers = true, bool includeDisabledRefs = true, bool includeRoomBounds = true)
     {
         var x0 = MathF.Min(from.X, to.X);
         var x1 = MathF.Max(from.X, to.X);
@@ -127,6 +132,7 @@ public static class ViewportPicker
                 if (shape.Mesh.IsHiddenByHost || !shape.Pickable) continue;
                 if (!includeEditorMarkers && shape.Mesh.IsEditorMarker) continue;
                 if (!includeDisabledRefs && shape.Mesh.IsInitiallyDisabled) continue;
+                if (!includeRoomBounds && shape.Mesh.IsRoomBound) continue;
                 var sphere = WorldSphere(shape.Mesh);
                 if (sphere.Radius <= 0f) continue;
 

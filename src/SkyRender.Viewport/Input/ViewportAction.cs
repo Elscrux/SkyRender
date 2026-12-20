@@ -48,6 +48,12 @@ public enum ViewportAction
     /// Bound to N by default.</summary>
     ToggleDisabledRefs,
 
+    /// <summary>One-shot: show or hide the room bounds (the boxes of the cell's placed
+    /// <c>RoomMarker</c> and <c>PortalMarker</c> references — the editor's rooms-and-portals
+    /// data). The session flips <see cref="Session.ViewOptions.ShowRoomBounds"/>; the
+    /// markers stay pickable only while it is on. Bound to B by default.</summary>
+    ToggleRoomBounds,
+
     /// <summary>One-shot: show or hide the water surfaces. The session flips
     /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to J by default.</summary>
     ToggleWater,

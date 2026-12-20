@@ -83,6 +83,7 @@ public static class ViewportKeyNames
         (ViewportAction.SelectArea, "Area select"),
         (ViewportAction.ToggleEditorMarkers, "Toggle markers"),
         (ViewportAction.ToggleDisabledRefs, "Toggle disabled refs"),
+        (ViewportAction.ToggleRoomBounds, "Toggle room bounds"),
         (ViewportAction.ToggleWater, "Toggle water"),
         (ViewportAction.ToggleLighting, "Toggle lighting"),
         (ViewportAction.TransformTranslate, "Move (gizmo)"),

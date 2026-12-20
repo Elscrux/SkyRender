@@ -341,6 +341,12 @@ public class GlMesh : IDisposable
     /// must not swallow clicks, like hidden markers.</summary>
     public bool IsInitiallyDisabled { get; set; }
 
+    /// <summary>A shape that draws a room bound — the box of a placed <c>RoomMarker</c> or
+    /// <c>PortalMarker</c> reference (the cell's rooms-and-portals bounds). Editor-only data
+    /// the game never draws: a host draws it under its own room-bounds view option, and the
+    /// picker picks it only while that option is on.</summary>
+    public bool IsRoomBound { get; set; }
+
     /// <summary>Master visibility gate for all render passes: visible only when
     /// not culled (<see cref="IsRendering"/>) and not hidden by the host
     /// (<see cref="IsHiddenByHost"/>). Editor markers pass this gate and are excluded

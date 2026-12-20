@@ -238,6 +238,8 @@ public sealed record InputOptions
         map.Bind(ViewportAction.ToggleEditorMarkers, ViewportKey.M);
         // N: show or hide the references the game would not enable at start.
         map.Bind(ViewportAction.ToggleDisabledRefs, ViewportKey.N);
+        // B: show or hide the room bounds (placed RoomMarker / PortalMarker boxes).
+        map.Bind(ViewportAction.ToggleRoomBounds, ViewportKey.B);
         // J / L: water and lighting render toggles.
         map.Bind(ViewportAction.ToggleWater, ViewportKey.J);
         map.Bind(ViewportAction.ToggleLighting, ViewportKey.L);

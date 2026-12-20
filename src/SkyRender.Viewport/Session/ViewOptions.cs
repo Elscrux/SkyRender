@@ -35,6 +35,14 @@ public sealed record ViewOptions
     /// it.</summary>
     public bool ShowDisabledRefs { get; init; }
 
+    /// <summary>Draw the room bounds: the boxes of the cell's placed <c>RoomMarker</c> and
+    /// <c>PortalMarker</c> references (the rooms-and-portals data the Creation Kit shows,
+    /// which the game never draws). Default false — the game-accurate view. While off they
+    /// are also unpickable, so a click cannot land on a hidden room bound. The session's
+    /// <see cref="ViewportAction.ToggleRoomBounds"/> action flips it; the host's own overlay
+    /// draws the boxes (they are CPU-only pick handles, never renderer meshes).</summary>
+    public bool ShowRoomBounds { get; init; }
+
     /// <summary>Draw the water surfaces (the cell's water quads and the LOD water). Default
     /// true — the game-accurate view. The session's <see cref="ViewportAction.ToggleWater"/>
     /// action flips it.</summary>

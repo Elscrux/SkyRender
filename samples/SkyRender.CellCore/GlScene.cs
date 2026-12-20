@@ -219,6 +219,13 @@ internal sealed class GlScene : IDisposable
             if (++trigger % 8 == 0) yield return $"triggers {trigger}/{data.Triggers.Count}";
         }
 
+        int roomBound = 0;
+        foreach (var bound in data.RoomBounds)
+        {
+            AddRoomBound(bound, roomBound);
+            if (++roomBound % 8 == 0) yield return $"room bounds {roomBound}/{data.RoomBounds.Count}";
+        }
+
         int teleport = 0;
         foreach (var placed in data.Teleports)
         {
@@ -586,6 +593,53 @@ internal sealed class GlScene : IDisposable
             SkyRender.Viewport.Editing.BoxMeshGeometry.Resize(mesh,
                 new System.Numerics.Vector3(bounds.X, bounds.Z, bounds.Y),
                 Enumerable.Repeat(color, 24).ToArray());
+        };
+    }
+
+    /// <summary>Installs one placed room bound (a <c>RoomMarker</c> or <c>PortalMarker</c>
+    /// reference's XPRM box — the cell's rooms-and-portals data). Like the effect bounds box
+    /// it is a CPU-only pick handle the renderer never draws: the room-bounds overlay draws
+    /// its wireframe outline (edges, thicker corners) and <see cref="SceneShape.PickEdges"/>
+    /// makes only that outline clickable, so a room-sized box never swallows clicks inside
+    /// it. The node carries the primitive's half extents (<see cref="SceneNode.Bounds"/>), so
+    /// the gizmo's face handles can edit them the way a trigger's are; its box rebuilds in
+    /// place on a bounds change. The host shows and picks them only under its room-bounds
+    /// toggle (<see cref="GlMesh.IsRoomBound"/>).</summary>
+    private void AddRoomBound(PlacedRoomBound bound, int boundIndex)
+    {
+        var mesh = RoomBoundMesh(bound);
+        if (bound.InitiallyDisabled) mesh.IsInitiallyDisabled = true;
+        mesh.ModelTransform = ReferencePlacement.ModelTransform(bound.Position, bound.Rotation, 1f);
+        if (AddNode(NodeKind.Marker, bound.Label + (bound.IsPortal ? " portal bounds" : " room bounds"),
+                (uint)(0x100000u + boundIndex)) is { } node)
+        {
+            var shape = node.AddShape(mesh, "room bounds");
+            shape.Pickable = true;
+            shape.PickEdges = true;
+            node.SetPlacement(new NodePlacement(bound.Position, bound.Rotation, 1f));
+            node.SetBounds(bound.HalfExtents);
+            SubscribeTriggerRebuild(node, mesh,
+                new System.Numerics.Vector4(bound.Color.X, bound.Color.Y, bound.Color.Z, 1f));
+            _referenceInstalled?.Invoke(node, bound.Key);
+        }
+        MeshCount++;
+    }
+
+    /// <summary>A room bound's box as a CPU-only handle: corners at ± the primitive's half
+    /// extents in mesh-space axes (the same (x, z, y) mapping a trigger box uses), tagged
+    /// with the colour the room-bounds overlay draws (<see cref="RoomBoundsOverlay.Handle"/>)
+    /// and flagged <see cref="GlMesh.IsRoomBound"/> for the picker's view toggle.</summary>
+    private static GlMesh RoomBoundMesh(PlacedRoomBound bound)
+    {
+        var halfExtents = new System.Numerics.Vector3(bound.HalfExtents.X, bound.HalfExtents.Z, bound.HalfExtents.Y);
+        var (positions, _, indices) = SkyRender.Viewport.Editing.BoxMeshGeometry.CreateGeometry(halfExtents);
+        return new GlMesh
+        {
+            CpuPositions = positions,
+            CpuIndices = indices,
+            IsRoomBound = true,
+            HostData = new RoomBoundsOverlay.Handle(
+                new OpenTK.Mathematics.Vector3(bound.Color.X, bound.Color.Y, bound.Color.Z)),
         };
     }
 
