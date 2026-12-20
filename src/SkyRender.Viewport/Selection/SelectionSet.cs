@@ -155,22 +155,14 @@ public sealed class SelectionSet
     private IEnumerable<SceneShape> ShapesOf(ulong id) =>
         _graph.Find(id)?.Shapes ?? [];
 
-    /// <summary>The node's outlined shapes: none when the node carries editor-marker
-    /// geometry (<see cref="GlMesh.IsEditorMarker"/> — a NIF EditorMarker pick handle, a
-    /// marker gizmo, a marker reference's model, an effect bounds box). Those models are
-    /// selected through their marker, and a model with an editor marker in it gets no
-    /// selection outline at all — the marker is an editor handle, not the reference's
-    /// surface, and outlining the rest of such a model reads as a selection the marker
-    /// doesn't own. A trigger box (<see cref="GlMesh.IsTriggerBox"/>) is not marker
-    /// geometry: it is the reference's own primitive and outlines like any object, even
-    /// though it shares the editor-markers draw gate. Otherwise the node's pickable shapes
-    /// outline (the highlight outlines what can be picked, so a reference's non-pickable
-    /// effect shapes — cell-spanning mist — stay unoutlined).</summary>
-    private IEnumerable<SceneShape> OutlineShapesOf(ulong id)
-    {
-        var shapes = ShapesOf(id);
-        return shapes.Any(s => s.Mesh.IsEditorMarker && !s.Mesh.IsTriggerBox) ? [] : shapes.Where(s => s.Pickable);
-    }
+    /// <summary>The node's outlined shapes: its pickable shapes — the highlight outlines
+    /// what can be picked, so a reference's non-pickable effect shapes (cell-spanning mist)
+    /// stay unoutlined. Editor markers (<see cref="GlMesh.IsEditorMarker"/> — the marker
+    /// gizmos, marker reference models, teleport boards, trigger boxes and NIF EditorMarker
+    /// pick handles) are pickable shapes like any other and outline on hover and selection,
+    /// the way the renderer's outline pass draws flags set on them.</summary>
+    private IEnumerable<SceneShape> OutlineShapesOf(ulong id) =>
+        ShapesOf(id).Where(s => s.Pickable);
 
     private void OnNodeChanged(NodeChangedEventArgs args)
     {

@@ -290,10 +290,7 @@ public sealed class SceneShape
     /// but must not disturb selection — the installer sets this on a model's effect-shader
     /// shapes (<c>BSEffectShaderProperty</c>: mist, fog, glow). The selection highlight
     /// applies only to pickable shapes, so selecting a reference doesn't outline its effect
-    /// geometry; and a node carrying any editor-marker mesh (<see cref="GlMesh.IsEditorMarker"/>)
-    /// gets no outline at all — the marker is its pick handle, not its surface (a trigger
-    /// box, <see cref="GlMesh.IsTriggerBox"/>, is the reference's own primitive and still
-    /// outlines).</summary>
+    /// geometry.</summary>
     public bool Pickable { get; set; } = true;
 
     /// <summary>Whether this shape is picked as a wireframe outline instead of by its

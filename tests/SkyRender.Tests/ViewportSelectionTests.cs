@@ -2280,8 +2280,11 @@ public class ViewportSelectionTests
     }
 
     [Fact]
-    public void SelectionSet_ModelCarryingAnEditorMarkerGetsNoOutline()
+    public void SelectionSet_EditorMarkerShapesOutlineOnHoverAndSelection()
     {
+        // Editor markers are pickable shapes like any other: a model carrying an
+        // EditorMarker pick handle, or a marker reference's model, outlines on hover and
+        // selection — the renderer's outline pass draws the flag on marker meshes too.
         using var renderer = new GlRenderer();
         var (graph, node) = AddTriangleNode(renderer, 1);
         var marker = TriangleMesh(0f);
@@ -2292,12 +2295,18 @@ public class ViewportSelectionTests
         selection.Add(1ul);
 
         selection.IsSelected(1ul).Should().BeTrue();
-        node.Shapes[0].Mesh.ShowOutline.Should().BeFalse("a model with an editor marker in it gets no outline");
-        marker.ShowOutline.Should().BeFalse();
+        node.Shapes[0].Mesh.ShowOutline.Should().BeTrue("a selected model outlines its pickable shapes");
+        marker.ShowOutline.Should().BeTrue("the editor marker shape outlines with it");
 
         selection.Clear();
+        node.Shapes[0].Mesh.ShowOutline.Should().BeFalse();
+        marker.ShowOutline.Should().BeFalse();
+
         selection.Hovered = 1ul;
-        node.Shapes[0].Mesh.ShowOutline.Should().BeFalse("hovering such a model draws no outline either");
+        node.Shapes[0].Mesh.ShowOutline.Should().BeTrue("hovering the model outlines it");
+        marker.ShowOutline.Should().BeTrue("hovering outlines the editor marker shape too");
+
+        selection.Hovered = null;
         marker.ShowOutline.Should().BeFalse();
 
         ViewportPicker.Pick(graph, new Ray(new Vector3(0f, 0f, 100f), -Vector3.UnitZ))
@@ -2307,15 +2316,13 @@ public class ViewportSelectionTests
     [Fact]
     public void SelectionSet_TriggerBoxGetsHoverAndSelectionOutline()
     {
-        // A trigger box is the reference's own XPRM primitive, not an editor-marker pick
-        // handle: it shares the editor-markers draw gate but still outlines on hover and
-        // selection like any other object.
+        // A trigger box is the reference's own XPRM primitive drawn behind the editor
+        // markers gate; it outlines on hover and selection like any other object.
         using var renderer = new GlRenderer();
         var graph = new SceneGraph(renderer);
         var node = graph.AddNode(1, "TriggerBox trigger", NodeKind.Marker);
         var trigger = TriangleMesh(0f);
         trigger.IsEditorMarker = true;
-        trigger.IsTriggerBox = true;
         node.AddShape(trigger, "trigger");
         var selection = new SelectionSet(graph, new SelectionOptions());
 
@@ -2330,7 +2337,7 @@ public class ViewportSelectionTests
     }
 
     [Fact]
-    public void SelectionSet_MarkerOnlyNodeStaysSelectableWithoutAnOutline()
+    public void SelectionSet_MarkerOnlyNodeOutlinesAndStaysPickable()
     {
         using var renderer = new GlRenderer();
         var graph = new SceneGraph(renderer);
@@ -2343,7 +2350,17 @@ public class ViewportSelectionTests
         selection.Add(1ul);
 
         selection.IsSelected(1ul).Should().BeTrue();
-        marker.ShowOutline.Should().BeFalse("a marker gizmo has no surface to outline");
+        marker.ShowOutline.Should().BeTrue("a selected marker gizmo outlines");
+
+        selection.Remove(1ul);
+        marker.ShowOutline.Should().BeFalse();
+
+        selection.Hovered = 1ul;
+        marker.ShowOutline.Should().BeTrue("hovering a marker gizmo outlines it");
+
+        selection.Hovered = null;
+        marker.ShowOutline.Should().BeFalse();
+
         ViewportPicker.Pick(graph, new Ray(new Vector3(0f, 0f, 100f), -Vector3.UnitZ))
             .Should().NotBeNull("the marker itself is still picked through");
     }

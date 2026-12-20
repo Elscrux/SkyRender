@@ -546,9 +546,6 @@ internal sealed class GlScene : IDisposable
         mesh.EmissiveColor = trigger.Color;
         mesh.EmissiveMultiple = 1f;
         mesh.IsEditorMarker = true;
-        // A trigger box is the reference's own primitive, not marker geometry: the
-        // selection outlines it (markers and pick handles get no outline).
-        mesh.IsTriggerBox = true;
         return mesh;
     }
 
