@@ -205,7 +205,7 @@ internal sealed class CellViewport : SkyRenderGlControl
     public event Action<SkyRender.Viewport.Scene.TeleportLink>? TeleportActivated;
 
     /// <summary>Every placed reference the cells install registers under its FormKey, so the
-    /// host API can address it ("Skyrim.esm:0x0A7AE0" → node) and the selection events can
+    /// host API can address it ("0A7AE0:Skyrim.esm" → node) and the selection events can
     /// name what was picked. Both install paths (the single-cell scene swapped in
     /// <see cref="OnGlFrame"/> and the streamer) go through this — without it every pick
     /// resolves to zero references and the host API sees an empty selection.</summary>

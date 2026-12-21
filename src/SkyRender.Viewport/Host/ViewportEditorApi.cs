@@ -8,25 +8,27 @@ using SkyRender.Viewport.Session;
 namespace SkyRender.Viewport.Host;
 
 /// <summary>A record's stable identity across the host API: the defining plugin's file name
-/// and its local form id — the same "Plugin.esp:0x800" string a Mutagen FormKey prints, so a
-/// host converts with <c>RecordKey.Parse(formKey.ToString())</c> and back with
+/// and its local form id — the same "000800:Plugin.esp" string a Mutagen FormKey prints, so
+/// a host converts with <c>RecordKey.Parse(formKey.ToString())</c> and back with
 /// <c>FormKey.Factory</c>. The library stays free of Mutagen; this is the neutral stand-in.
 /// Nodes are addressed by their scene-graph ids internally; the facade's registry
 /// (<see cref="ViewportEditorApi.RegisterReference"/>) is the one place that knows both.</summary>
 public readonly record struct RecordKey(string Plugin, uint Id)
 {
-    public override string ToString() => $"{Plugin}:0x{Id:X8}";
+    public override string ToString() => $"{Id:X6}:{Plugin}";
 
-    /// <summary>Parses "Plugin.esp:0x800" (the form the runtime logs and
-    /// <see cref="ToString"/> print). Throws when the text is not that shape.</summary>
+    /// <summary>Parses "000800:Plugin.esp" (the form a Mutagen FormKey prints and
+    /// <see cref="ToString"/> prints): hex form id, colon, plugin file name. Throws when
+    /// the text is not that shape.</summary>
     public static RecordKey Parse(string text)
     {
-        var separator = text.LastIndexOf(':');
-        if (separator <= 0 || separator == text.Length - 1)
-            throw new FormatException($"'{text}' is not a Plugin.esp:0x800 record key.");
-        var plugin = text[..separator];
-        var idText = text[(separator + 1)..].Trim();
+        var trimmed = text.Trim();
+        var separator = trimmed.LastIndexOf(':');
+        if (separator <= 0 || separator == trimmed.Length - 1)
+            throw new FormatException($"'{text}' is not a 000800:Plugin.esp record key.");
+        var idText = trimmed[..separator].Trim();
         var hex = idText.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? idText[2..] : idText;
+        var plugin = trimmed[(separator + 1)..];
         return new RecordKey(plugin, Convert.ToUInt32(hex, 16));
     }
 }

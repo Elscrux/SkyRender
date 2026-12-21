@@ -114,24 +114,24 @@ public class ViewportHostApiTests
     // ---- key identity ----
 
     [Theory]
-    [InlineData("Test.esp:0x800", "Test.esp", 0x800u)]
-    [InlineData("Skyrim.esm:0x12345", "Skyrim.esm", 0x12345u)]
-    [InlineData("My Mod.esp:0xABC", "My Mod.esp", 0xABCu)]
-    public void RecordKey_ParsesThePluginColonHexForm(string text, string plugin, uint id)
+    [InlineData("000800:Test.esp", "Test.esp", 0x800u)]
+    [InlineData("012345:Skyrim.esm", "Skyrim.esm", 0x12345u)]
+    [InlineData("000ABC:My Mod.esp", "My Mod.esp", 0xABCu)]
+    public void RecordKey_ParsesTheFormKeyHexColonPluginForm(string text, string plugin, uint id)
     {
         var key = RecordKey.Parse(text);
         key.Plugin.Should().Be(plugin);
         key.Id.Should().Be(id);
-        key.ToString().Should().Be($"{plugin}:0x{id:X8}");
+        key.ToString().Should().Be($"{id:X6}:{plugin}");
     }
 
     [Fact]
     public void RecordKey_RejectsMalformedText()
     {
         Assert.Throws<FormatException>(() => RecordKey.Parse("no separator"));
-        Assert.Throws<FormatException>(() => RecordKey.Parse(":0x800"));
-        Assert.Throws<FormatException>(() => RecordKey.Parse("Plugin.esp:"));
-        Assert.Throws<FormatException>(() => RecordKey.Parse("Plugin.esp:zzz"));
+        Assert.Throws<FormatException>(() => RecordKey.Parse(":000800"));
+        Assert.Throws<FormatException>(() => RecordKey.Parse("000800:"));
+        Assert.Throws<FormatException>(() => RecordKey.Parse("zzz:Plugin.esp"));
     }
 
     [Fact]
@@ -523,10 +523,13 @@ public class ViewportHostApiTests
     public void Host_Rebind_ReplacesTheActionsBindings()
     {
         using var session = NewSession(out _, out _);
+        int revision = session.Input.Revision;
         session.Host.Rebind(ViewportAction.Reframe,
             new ViewportBinding(ViewportKey.K, ViewportMouseButton.None, ViewportModifiers.None));
         Drain(session);
 
+        session.Input.Revision.Should().BeGreaterThan(revision, "a rebind bumps the revision for hotkey text");
+        ViewportKeyNames.ActionKeys(session.Input, ViewportAction.Reframe).Should().Be("K");
         session.Host.GetBindings()[ViewportAction.Reframe].Should().ContainSingle()
             .Which.Key.Should().Be(ViewportKey.K);
         session.Input.Bindings(ViewportAction.Reframe).Should().NotContain(b => b.Key == ViewportKey.Home);
