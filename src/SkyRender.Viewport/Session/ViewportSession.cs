@@ -904,6 +904,32 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
 
     private LandscapeStroke? _landscapeStroke;
 
+    private static readonly LandscapeToolKind[] HeightmapTools =
+    [
+        LandscapeToolKind.Raise,
+        LandscapeToolKind.Lower,
+        LandscapeToolKind.Flatten,
+        LandscapeToolKind.Drag,
+        LandscapeToolKind.Smooth,
+    ];
+
+    private void SelectLandscapeTool(LandscapeToolKind kind)
+    {
+        // The landscape and navmesh edit modes are mutually exclusive: choosing a
+        // landscape brush hides and exits navmesh editing.
+        if (Options.ShowNavmesh) ApplyView(options => options with { ShowNavmesh = false });
+        if (NavmeshEditor.EditMode) NavmeshEditor.EditMode = false;
+        if (LandscapeTool.Kind == kind) return;
+        EndLandscapeStroke();
+        LandscapeTool.Kind = kind;
+    }
+
+    private void CycleLandscapeHeightTool()
+    {
+        int index = Array.IndexOf(HeightmapTools, LandscapeTool.Kind);
+        SelectLandscapeTool(HeightmapTools[(index + 1) % HeightmapTools.Length]);
+    }
+
     /// <summary>Runs the landscape tool for one frame: tracks the brush cursor over the
     /// terrain, draws it, and applies the tool while the left button is held. With no tool
     /// engaged (or the pointer off the terrain) this is a no-op and the left button stays
@@ -1171,14 +1197,38 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             if (action != ViewportAction.None && Input.WasTriggered(action, _input))
                 _triggers.Add(action);
 
-        // Shift+N / Ctrl+Shift+N: navmesh overlay display and edit mode. Handled before the
-        // tools so entering edit mode stands them down for this frame.
+        // Shift+N / Ctrl+E: navmesh show/edit mode. Showing the navmesh is editing it, so
+        // the overlay and the editor toggle together. Handled before the tools so entering
+        // the mode stands them down for this frame.
         if (ConsumeTrigger(ViewportAction.ToggleNavmesh))
-            ApplyView(options => options with { ShowNavmesh = !options.ShowNavmesh });
-        if (ConsumeTrigger(ViewportAction.ToggleNavmeshEdit))
-            NavmeshEditor.EditMode = !NavmeshEditor.EditMode;
-        if (!Options.ShowNavmesh && NavmeshEditor.EditMode)
-            NavmeshEditor.EditMode = false;
+        {
+            bool active = !Options.ShowNavmesh;
+            ApplyView(options => options with { ShowNavmesh = active });
+            NavmeshEditor.EditMode = active;
+        }
+        if (ConsumeTrigger(ViewportAction.CycleNavmeshDrawMode))
+            ApplyView(options => options with
+            {
+                NavmeshDrawMode = options.NavmeshDrawMode == NavmeshDrawMode.DepthTested
+                    ? NavmeshDrawMode.AlwaysOnTop
+                    : NavmeshDrawMode.DepthTested,
+            });
+        // Keep the one navmesh mode in step when a host changes the overlay option
+        // directly: shown means editable, and the landscape tool is mutually exclusive.
+        if (Options.ShowNavmesh && LandscapeTool.Kind != LandscapeToolKind.None)
+            ApplyView(options => options with { ShowNavmesh = false });
+        if (NavmeshEditor.EditMode != Options.ShowNavmesh)
+            NavmeshEditor.EditMode = Options.ShowNavmesh;
+
+        // Shift+V / Shift+L / Shift+H: landscape brush shortcuts. Shift+V is also the
+        // navmesh free-vertex removal while editing, so the vertex-paint shortcut runs only
+        // while the navmesh show/edit mode is off; the other two leave navmesh editing.
+        if (!NavmeshEditor.EditMode && ConsumeTrigger(ViewportAction.LandscapeVertexPaint))
+            SelectLandscapeTool(LandscapeToolKind.VertexPaint);
+        if (ConsumeTrigger(ViewportAction.LandscapeTexturePaint))
+            SelectLandscapeTool(LandscapeToolKind.Paint);
+        if (ConsumeTrigger(ViewportAction.LandscapeCycleHeight))
+            CycleLandscapeHeightTool();
 
         // The landscape tool: while a tool is engaged and the pointer is over terrain, the
         // left button sculpts instead of orbiting or selecting (the Select trigger is
@@ -1197,6 +1247,9 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         // Navmesh edit mode consumes the left button when it picks/drags a navmesh element;
         // runs before navigation and selection so they stand down consistently.
         NavmeshEditor.Update(viewportWidth, viewportHeight);
+
+        // Q merges navmesh vertices in edit mode, so it must not also fly down.
+        _navigation.FlyDownSuppressed = NavmeshEditor.EditMode;
 
         // The navigation reads the anchor directly (it persists until the next pick or
         // clear), so nothing to hand over per frame here.
@@ -1233,7 +1286,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
         // from the editor markers they are placed as.
         if (ConsumeTrigger(ViewportAction.ToggleRoomBounds))
             ApplyView(options => options with { ShowRoomBounds = !options.ShowRoomBounds });
-        // Shift+G / Shift+W / L: grass, water and lighting render toggles, the same way.
+        // Ctrl+Shift+G / Ctrl+Shift+W / L: grass, water and lighting render toggles, the same way.
         if (ConsumeTrigger(ViewportAction.ToggleGrass))
             ApplyView(options => options with { ShowGrass = !options.ShowGrass });
         if (ConsumeTrigger(ViewportAction.ToggleWater))
@@ -1257,7 +1310,7 @@ public sealed class ViewportSession : IViewportInputSink, IDisposable
             ConsumeTrigger(ViewportAction.CopySelection);
             ConsumeTrigger(ViewportAction.Paste);
             ConsumeTrigger(ViewportAction.DuplicateSelection);
-            ConsumeTrigger(ViewportAction.SnapToGround);
+            if (ConsumeTrigger(ViewportAction.SnapToGround)) NavmeshEditor.SnapToGroundOrSelectConnected();
         }
         else
         {

@@ -41,14 +41,18 @@ public static class NavmeshPicker
     /// <summary>Picks the navmesh element at the screen point. Vertices within
     /// <paramref name="vertexTolerancePx"/> win over edges within
     /// <paramref name="edgeTolerancePx"/>; otherwise the nearest live triangle hit along the
-    /// ray is returned. Null when nothing is picked.</summary>
+    /// ray is returned. Element kinds whose <c>include*</c> flag is off are skipped, matching
+    /// the editor's per-kind selection toggles. Null when nothing is picked.</summary>
     public static NavmeshPick? Pick(NavmeshRegistry registry, OrbitCamera camera,
         float mouseX, float mouseY, int viewportWidth, int viewportHeight,
         float vertexTolerancePx = DefaultVertexTolerancePx,
         float edgeTolerancePx = DefaultEdgeTolerancePx,
-        RecordKey? onlyNavmesh = null)
+        RecordKey? onlyNavmesh = null,
+        bool includeVertices = true,
+        bool includeEdges = true,
+        bool includeTriangles = true)
     {
-        if (registry.Count == 0) return null;
+        if (registry.Count == 0 || (!includeVertices && !includeEdges && !includeTriangles)) return null;
         var ray = ViewportPicker.RayFromScreen(camera, mouseX, mouseY, viewportWidth, viewportHeight);
         var origin = ReferencePlacement.ToWorldSpace(new TK(ray.Origin.X, ray.Origin.Y, ray.Origin.Z));
         var dir = ReferencePlacement.ToWorldSpace(new TK(ray.Direction.X, ray.Direction.Y, ray.Direction.Z));
@@ -71,6 +75,22 @@ public static class NavmeshPicker
             if (onlyNavmesh is { } filter && doc.Key != filter) continue;
             var vertices = doc.Vertices;
             var triangles = doc.Triangles;
+
+            // Vertices: projected screen distance within tolerance. Every vertex takes part,
+            // including free vertices not referenced by any triangle yet.
+            if (includeVertices)
+                for (int vi = 0; vi < vertices.Count; vi++)
+                {
+                    var world = vertices[vi];
+                    if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(world), viewportWidth, viewportHeight, out var screen, out float depth))
+                        continue;
+                    float px = TKV2.Distance(pointer, screen);
+                    if (px > bestVertexPx) continue;
+                    if (bestVertex is { } existing && MathF.Abs(px - bestVertexPx) < 1e-4f && existing.Distance <= depth) continue;
+                    bestVertexPx = px;
+                    bestVertex = new NavmeshPick(doc.Key, NavmeshElementKind.Vertex, -1, -1, vi, depth, world);
+                }
+
             for (int ti = 0; ti < triangles.Count; ti++)
             {
                 var tri = triangles[ti];
@@ -84,47 +104,34 @@ public static class NavmeshPicker
                 var p2 = vertices[tri.Vertex2];
 
                 // Triangles: nearest ray hit.
-                if (RayTriangle(origin, dir, p0, p1, p2, out float t) && t > 0f && t < bestTriangleT)
+                if (includeTriangles && RayTriangle(origin, dir, p0, p1, p2, out float t) && t > 0f && t < bestTriangleT)
                 {
                     bestTriangleT = t;
                     bestTriangle = new NavmeshPick(doc.Key, NavmeshElementKind.Triangle, ti, -1, -1, t, origin + dir * t);
                 }
 
-                // Vertices: projected screen distance within tolerance.
-                for (int slot = 0; slot < 3; slot++)
-                {
-                    int vi = tri.Vertex(slot);
-                    var world = vertices[vi];
-                    if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(world), viewportWidth, viewportHeight, out var screen, out float depth))
-                        continue;
-                    float px = TKV2.Distance(pointer, screen);
-                    if (px > bestVertexPx) continue;
-                    if (bestVertex is { } existing && MathF.Abs(px - bestVertexPx) < 1e-4f && existing.Distance <= depth) continue;
-                    bestVertexPx = px;
-                    bestVertex = new NavmeshPick(doc.Key, NavmeshElementKind.Vertex, ti, -1, vi, depth, world);
-                }
-
                 // Edges: projected screen distance to the segment within tolerance.
-                for (int e = 0; e < NavmeshTopology.EdgeCount; e++)
-                {
-                    var (va, vb) = NavmeshTopology.EdgeVertices(tri, e);
-                    if (va < 0 || va >= vertices.Count || vb < 0 || vb >= vertices.Count) continue;
-                    var wa = vertices[va];
-                    var wb = vertices[vb];
-                    if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(wa), viewportWidth, viewportHeight, out var sa, out float da))
-                        continue;
-                    if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(wb), viewportWidth, viewportHeight, out var sb, out float db))
-                        continue;
-                    float segLen2 = (sb - sa).LengthSquared;
-                    float u = segLen2 < 1e-6f ? 0f : Math.Clamp(TKV2.Dot(pointer - sa, sb - sa) / segLen2, 0f, 1f);
-                    var closest = sa + (sb - sa) * u;
-                    float px = TKV2.Distance(pointer, closest);
-                    if (px > bestEdgePx) continue;
-                    float depth = da + (db - da) * u;
-                    if (bestEdge is { } existing && MathF.Abs(px - bestEdgePx) < 1e-4f && existing.Distance <= depth) continue;
-                    bestEdgePx = px;
-                    bestEdge = new NavmeshPick(doc.Key, NavmeshElementKind.Edge, ti, e, -1, depth, wa + (wb - wa) * u);
-                }
+                if (includeEdges)
+                    for (int e = 0; e < NavmeshTopology.EdgeCount; e++)
+                    {
+                        var (va, vb) = NavmeshTopology.EdgeVertices(tri, e);
+                        if (va < 0 || va >= vertices.Count || vb < 0 || vb >= vertices.Count) continue;
+                        var wa = vertices[va];
+                        var wb = vertices[vb];
+                        if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(wa), viewportWidth, viewportHeight, out var sa, out float da))
+                            continue;
+                        if (!TryProject(viewProj, ReferencePlacement.ToMeshSpace(wb), viewportWidth, viewportHeight, out var sb, out float db))
+                            continue;
+                        float segLen2 = (sb - sa).LengthSquared;
+                        float u = segLen2 < 1e-6f ? 0f : Math.Clamp(TKV2.Dot(pointer - sa, sb - sa) / segLen2, 0f, 1f);
+                        var closest = sa + (sb - sa) * u;
+                        float px = TKV2.Distance(pointer, closest);
+                        if (px > bestEdgePx) continue;
+                        float depth = da + (db - da) * u;
+                        if (bestEdge is { } existing && MathF.Abs(px - bestEdgePx) < 1e-4f && existing.Distance <= depth) continue;
+                        bestEdgePx = px;
+                        bestEdge = new NavmeshPick(doc.Key, NavmeshElementKind.Edge, ti, e, -1, depth, wa + (wb - wa) * u);
+                    }
             }
         }
 
@@ -132,6 +139,105 @@ public static class NavmeshPicker
         if (bestEdge is not null) return bestEdge;
         return bestTriangle;
     }
+
+    /// <summary>The enabled elements one rubber-band rectangle fully contains on a single
+    /// navmesh: ordered vertices, live triangles and deduplicated edges.</summary>
+    public sealed record NavmeshAreaSelection(
+        RecordKey Navmesh,
+        IReadOnlyList<int> Vertices,
+        IReadOnlyList<int> Triangles,
+        IReadOnlyList<NavmeshPick> Edges)
+    {
+        public int Count => Vertices.Count + Triangles.Count + Edges.Count;
+    }
+
+    /// <summary>Collects every enabled element whose projected shape is fully covered by the
+    /// screen rectangle. Vertices must lie inside the rectangle, edges must have both
+    /// endpoints inside, and live triangles must have all three projected vertices inside.
+    /// Returns the first navmesh (optionally restricted by <paramref name="onlyNavmesh"/>)
+    /// with at least one hit, or null when the rectangle contains nothing.</summary>
+    public static NavmeshAreaSelection? PickArea(NavmeshRegistry registry, OrbitCamera camera,
+        float fromX, float fromY, float toX, float toY, int viewportWidth, int viewportHeight,
+        bool includeVertices = true, bool includeEdges = true, bool includeTriangles = true,
+        RecordKey? onlyNavmesh = null)
+    {
+        if (registry.Count == 0 || (!includeVertices && !includeEdges && !includeTriangles)) return null;
+        float x0 = MathF.Min(fromX, toX), x1 = MathF.Max(fromX, toX);
+        float y0 = MathF.Min(fromY, toY), y1 = MathF.Max(fromY, toY);
+        var viewProj = camera.GetViewMatrix() * camera.GetProjectionMatrix(viewportWidth / (float)viewportHeight);
+
+        foreach (var doc in registry.Documents)
+        {
+            if (onlyNavmesh is { } filter && doc.Key != filter) continue;
+            var vertices = doc.Vertices;
+            var triangles = doc.Triangles;
+            var hitVertices = new HashSet<int>();
+            var hitTriangles = new HashSet<int>();
+            var hitEdges = new Dictionary<(int Low, int High), NavmeshPick>();
+
+            Span<TKV2> pts = stackalloc TKV2[3];
+            Span<bool> projected = stackalloc bool[3];
+            for (int ti = 0; ti < triangles.Count; ti++)
+            {
+                var tri = triangles[ti];
+                if (!tri.IsLive) continue;
+                if (tri.Vertex0 < 0 || tri.Vertex0 >= vertices.Count ||
+                    tri.Vertex1 < 0 || tri.Vertex1 >= vertices.Count ||
+                    tri.Vertex2 < 0 || tri.Vertex2 >= vertices.Count)
+                    continue;
+                for (int slot = 0; slot < 3; slot++)
+                {
+                    int vi = tri.Vertex(slot);
+                    projected[slot] = TryProject(viewProj,
+                        ReferencePlacement.ToMeshSpace(vertices[vi]), viewportWidth, viewportHeight,
+                        out pts[slot], out _);
+                    if (includeVertices && projected[slot] && InRect(pts[slot], x0, y0, x1, y1))
+                        hitVertices.Add(vi);
+                }
+
+                if (includeEdges)
+                    for (int e = 0; e < NavmeshTopology.EdgeCount; e++)
+                    {
+                        var (va, vb) = NavmeshTopology.EdgeVertices(tri, e);
+                        if (va == vb) continue;
+                        var key = va < vb ? (va, vb) : (vb, va);
+                        if (hitEdges.ContainsKey(key)) continue;
+                        int sa = e, sb = (e + 1) % 3;
+                        if (!projected[sa] || !projected[sb]) continue;
+                        if (!InRect(pts[sa], x0, y0, x1, y1) || !InRect(pts[sb], x0, y0, x1, y1))
+                            continue;
+                        var world = vertices[va] + (vertices[vb] - vertices[va]) * 0.5f;
+                        hitEdges[key] = new NavmeshPick(doc.Key, NavmeshElementKind.Edge, ti, e, -1, 0f, world);
+                    }
+
+                if (includeTriangles && projected[0] && projected[1] && projected[2] &&
+                    InRect(pts[0], x0, y0, x1, y1) &&
+                    InRect(pts[1], x0, y0, x1, y1) &&
+                    InRect(pts[2], x0, y0, x1, y1))
+                    hitTriangles.Add(ti);
+            }
+
+            if (includeVertices)
+                for (int vi = 0; vi < vertices.Count; vi++)
+                {
+                    if (hitVertices.Contains(vi)) continue;
+                    if (TryProject(viewProj, ReferencePlacement.ToMeshSpace(vertices[vi]),
+                            viewportWidth, viewportHeight, out var screen, out _) &&
+                        InRect(screen, x0, y0, x1, y1))
+                        hitVertices.Add(vi);
+                }
+
+            if (hitVertices.Count == 0 && hitTriangles.Count == 0 && hitEdges.Count == 0) continue;
+            return new NavmeshAreaSelection(doc.Key,
+                includeVertices ? hitVertices.OrderBy(i => i).ToList() : [],
+                includeTriangles ? hitTriangles.OrderBy(i => i).ToList() : [],
+                includeEdges ? hitEdges.OrderBy(kv => kv.Key.Low).ThenBy(kv => kv.Key.High).Select(kv => kv.Value).ToList() : []);
+        }
+        return null;
+    }
+
+    private static bool InRect(in TKV2 p, float x0, float y0, float x1, float y1) =>
+        p.X >= x0 - 1e-4f && p.X <= x1 + 1e-4f && p.Y >= y0 - 1e-4f && p.Y <= y1 + 1e-4f;
 
     private static bool TryProject(in Matrix4 viewProj, TK meshPoint, int width, int height,
         out TKV2 screen, out float depth)
@@ -167,3 +273,4 @@ public static class NavmeshPicker
         return t > 1e-5f;
     }
 }
+

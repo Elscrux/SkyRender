@@ -468,130 +468,107 @@ public static class NavmeshTopology
         return a + ab * t;
     }
 
-    /// <summary>Duplicates a live triangle in place with three fresh vertices at the source
-    /// positions; the copy inherits flags/cover (links cleared). The overlap pass marks both
-    /// copies Overlapping until moved apart. Returns the new triangle index, or null when the
-    /// source is not a live triangle.</summary>
-    public static int? DuplicateTriangle(NavmeshDocument document, int triangleIndex)
+    /// <summary>Finds every live triangle connected to one of <paramref name="seeds"/> by
+    /// shared edges (transitive), ignoring deleted triangles and duplicate edge slots.</summary>
+    public static HashSet<int> ConnectedTriangles(NavmeshDocument document, IEnumerable<int> seeds)
     {
         var triangles = document.MutableTriangles;
-        if (triangleIndex < 0 || triangleIndex >= triangles.Count) return null;
-        var source = triangles[triangleIndex];
-        if (!source.IsLive) return null;
         int vertexCount = document.Vertices.Count;
-        if (!ValidVertex(source.Vertex0, vertexCount) || !ValidVertex(source.Vertex1, vertexCount) || !ValidVertex(source.Vertex2, vertexCount))
-            return null;
-        var vertices = document.MutableVertices;
-        int v0 = AddFreeVertex(document, vertices[source.Vertex0]);
-        int v1 = AddFreeVertex(document, vertices[source.Vertex1]);
-        int v2 = AddFreeVertex(document, vertices[source.Vertex2]);
-        var copy = new NavmeshTriangleState(v0, v1, v2,
-            Flags: source.Flags & ~NavmeshTriangleState.EdgeLinkMask,
-            CoverFlags: source.CoverFlags, IsCover: source.IsCover);
-        int index = triangles.Count;
-        triangles.Add(copy);
-        RecomputeEdgeLinks(document);
-        RecomputeOverlaps(document);
-        return index;
-    }
-
-    /// <summary>Extrudes across a boundary edge of a live triangle: creates a new vertex beside
-    /// the edge, outward in the triangle's plane by the edge's length, and a new triangle
-    /// sharing the edge (opposite winding across the edge, same plane normal) that inherits
-    /// the source flags/cover. Returns the new triangle index, or null when the edge is shared
-    /// with another live triangle (not a boundary) or invalid.</summary>
-    public static int? ExtrudeEdge(NavmeshDocument document, int triangleIndex, int edge)
-    {
-        var triangles = document.MutableTriangles;
-        if (triangleIndex < 0 || triangleIndex >= triangles.Count || edge is < 0 or >= EdgeCount) return null;
-        var source = triangles[triangleIndex];
-        if (!source.IsLive) return null;
-        var (a, b) = EdgeVertices(source, edge);
-        var vertices = document.Vertices;
-        if (!ValidVertex(a, vertices.Count) || !ValidVertex(b, vertices.Count) || a == b) return null;
-
-        // Only a boundary edge can be extruded.
+        var byEdge = new Dictionary<(int Low, int High), List<int>>();
         for (int i = 0; i < triangles.Count; i++)
         {
-            if (i == triangleIndex || !triangles[i].IsLive) continue;
-            if (SharesEdge(triangles[i], a, b)) return null;
+            var t = triangles[i];
+            if (!t.IsLive) continue;
+            if (!ValidVertex(t.Vertex0, vertexCount) || !ValidVertex(t.Vertex1, vertexCount) || !ValidVertex(t.Vertex2, vertexCount))
+                continue;
+            for (int e = 0; e < EdgeCount; e++)
+            {
+                int a = t.Vertex(e), b = t.Vertex((e + 1) % 3);
+                if (a == b) continue;
+                var key = a < b ? (a, b) : (b, a);
+                if (!byEdge.TryGetValue(key, out var list)) byEdge[key] = list = [];
+                if (!list.Contains(i)) list.Add(i);
+            }
         }
 
-        int slot = edge;
-        int u = source.Vertex(slot);
-        int v = source.Vertex((slot + 1) % 3);
-        int opposite = source.Vertex(OppositeVertexSlot(slot));
-        var pu = vertices[u];
-        var pv = vertices[v];
-        var po = vertices[opposite];
-        var edgeVec = pv - pu;
-        float len = edgeVec.Length();
-        if (len <= 1e-4f) return null;
-        var normal = TriangleNormal(pu, pv, po);
-        if (normal.LengthSquared() <= DegenerateEpsilon) return null;
-        normal = Vector3.Normalize(normal);
-        var mid = (pu + pv) * 0.5f;
-        var perp = Vector3.Cross(normal, edgeVec);
-        if (perp.LengthSquared() <= 1e-8f) return null;
-        perp = Vector3.Normalize(perp);
-        if (Vector3.Dot(perp, po - mid) > 0f) perp = -perp;
-        var apex = mid + perp * len;
-        int newVertex = AddFreeVertex(document, apex);
-        var created = new NavmeshTriangleState(v, u, newVertex,
-            Flags: source.Flags & ~NavmeshTriangleState.EdgeLinkMask,
-            CoverFlags: source.CoverFlags, IsCover: source.IsCover);
-        int index = triangles.Count;
-        triangles.Add(created);
-        RecomputeEdgeLinks(document);
-        RecomputeOverlaps(document);
-        return index;
+        var result = new HashSet<int>();
+        var queue = new Queue<int>();
+        foreach (int seed in seeds.Distinct())
+        {
+            if (seed < 0 || seed >= triangles.Count || !triangles[seed].IsLive) continue;
+            if (result.Add(seed)) queue.Enqueue(seed);
+        }
+        while (queue.Count > 0)
+        {
+            int current = queue.Dequeue();
+            var t = triangles[current];
+            for (int e = 0; e < EdgeCount; e++)
+            {
+                int a = t.Vertex(e), b = t.Vertex((e + 1) % 3);
+                if (a == b) continue;
+                var key = a < b ? (a, b) : (b, a);
+                if (!byEdge.TryGetValue(key, out var neighbours)) continue;
+                foreach (int next in neighbours)
+                    if (result.Add(next)) queue.Enqueue(next);
+            }
+        }
+        return result;
     }
 
-    /// <summary>Welds the selected vertices into one at their average position: all triangle
-    /// references collapse onto the survivor (lowest selected index), triangles that collapse
-    /// to fewer than three distinct vertices are marked Deleted, the welded-away vertices are
-    /// removed and every vertex index remapped. Returns false when fewer than two distinct
-    /// valid vertices were given.</summary>
-    public static bool WeldVertices(NavmeshDocument document, IEnumerable<int> vertexIndices)
+    /// <summary>Merges the ordered selected vertices onto the first-selected vertex: every
+    /// reference to a later selected vertex moves to the anchor's position, the other selected
+    /// vertices are removed and all indices compacted, triangles that collapse to fewer than
+    /// three distinct vertices are marked Deleted, and links/overlaps are recomputed. Returns
+    /// the anchor's compacted index, or null when fewer than two distinct valid vertices were
+    /// given.</summary>
+    public static int? MergeVertices(NavmeshDocument document, IReadOnlyList<int> orderedVertexIndices)
     {
         var vertices = document.MutableVertices;
-        var selected = vertexIndices.Distinct().Where(i => i >= 0 && i < vertices.Count).OrderBy(i => i).ToList();
-        if (selected.Count < 2) return false;
-        int survivor = selected[0];
-        Vector3 average = Vector3.Zero;
-        foreach (int i in selected) average += vertices[i];
-        average /= selected.Count;
-        var removed = new HashSet<int>(selected.Skip(1));
+        var ordered = new List<int>(orderedVertexIndices.Count);
+        var seen = new HashSet<int>();
+        foreach (int index in orderedVertexIndices)
+        {
+            if (index < 0 || index >= vertices.Count || !seen.Add(index)) continue;
+            ordered.Add(index);
+        }
+        if (ordered.Count < 2) return null;
 
+        int anchor = ordered[0];
+        var removed = new HashSet<int>(ordered.Skip(1));
         var remap = new int[vertices.Count];
         var newVertices = new List<Vector3>(vertices.Count - removed.Count);
         for (int i = 0; i < vertices.Count; i++)
         {
             if (removed.Contains(i))
             {
-                remap[i] = remap[survivor];
+                remap[i] = -1;
                 continue;
             }
             remap[i] = newVertices.Count;
-            newVertices.Add(i == survivor ? average : vertices[i]);
+            newVertices.Add(vertices[i]);
         }
+        int newAnchor = remap[anchor];
 
         vertices.Clear();
         vertices.AddRange(newVertices);
+
+        int Map(int index) => index >= 0 && index < remap.Length ? (remap[index] >= 0 ? remap[index] : newAnchor) : index;
 
         var triangles = document.MutableTriangles;
         for (int i = 0; i < triangles.Count; i++)
         {
             var t = triangles[i];
-            int a = remap[Math.Clamp(t.Vertex0, 0, remap.Length - 1)];
-            int b = remap[Math.Clamp(t.Vertex1, 0, remap.Length - 1)];
-            int c = remap[Math.Clamp(t.Vertex2, 0, remap.Length - 1)];
+            int a = Map(t.Vertex0);
+            int b = Map(t.Vertex1);
+            int c = Map(t.Vertex2);
             bool collapsed = a == b || b == c || a == c;
-            var flags = collapsed ? (t.Flags | NavmeshTriangleFlags.Deleted) & ~NavmeshTriangleState.EdgeLinkMask : t.Flags;
+            var flags = collapsed
+                ? (t.Flags | NavmeshTriangleFlags.Deleted) & ~NavmeshTriangleState.EdgeLinkMask
+                : t.Flags;
             triangles[i] = t.WithVertex(0, a).WithVertex(1, b).WithVertex(2, c) with { Flags = flags };
         }
         RecomputeEdgeLinks(document);
         RecomputeOverlaps(document);
-        return true;
+        return newAnchor;
     }
 }

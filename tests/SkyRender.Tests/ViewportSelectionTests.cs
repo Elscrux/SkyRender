@@ -732,14 +732,14 @@ public class ViewportSelectionTests
         var sink = Sink(session);
         node.Visible = false;
 
-        sink.KeyDown(ViewportKey.LeftShift);
+        sink.KeyDown(ViewportKey.LeftControl);
         sink.KeyDown(ViewportKey.H);
         session.Update(0.016f, Width, Height);
         sink.KeyUp(ViewportKey.H);
-        sink.KeyUp(ViewportKey.LeftShift);
+        sink.KeyUp(ViewportKey.LeftControl);
         session.Update(0.016f, Width, Height);
 
-        node.Visible.Should().BeTrue("Shift+H unhides everything");
+        node.Visible.Should().BeTrue("Ctrl+H unhides everything");
         session.Dispose();
     }
 
@@ -1240,14 +1240,16 @@ public class ViewportSelectionTests
         var session = NewSelectionSession(out _, out _);
         var rows = session.Keybinds();
         rows.Should().Contain(r => r.Action == "Unhide all" && r.Keys.Contains("Ctrl+H"));
+        rows.Should().NotContain(r => r.Action == "Unhide all" && r.Keys.Contains("Shift+H"),
+            "Shift+H now cycles the landscape heightmap brushes");
         rows.Should().Contain(r => r.Action == "Move (gizmo)" && r.Keys.Contains("G"));
         rows.Should().Contain(r => r.Action == "Hide / unhide selection" && r.Keys.Contains("H"));
         rows.Should().Contain(r => r.Action == "Snap to ground" && r.Keys.Contains("F"));
         rows.Should().Contain(r => r.Action == "Undo" && r.Keys.Contains("Ctrl+Z"));
         rows.Should().Contain(r => r.Action == "Redo" && r.Keys.Contains("Ctrl+Y"));
         rows.Should().Contain(r => r.Action == "Toggle room bounds" && r.Keys.Contains("B"));
-        rows.Should().Contain(r => r.Action == "Toggle water" && r.Keys.Contains("Shift+W"));
-        rows.Should().Contain(r => r.Action == "Toggle grass" && r.Keys.Contains("Shift+G"));
+        rows.Should().Contain(r => r.Action == "Toggle water" && r.Keys.Contains("Ctrl+Shift+W"));
+        rows.Should().Contain(r => r.Action == "Toggle grass" && r.Keys.Contains("Ctrl+Shift+G"));
         rows.Should().Contain(r => r.Action == "Toggle lighting" && r.Keys.Contains("L"));
         rows.Should().Contain(r => r.Action == "Toggle grid snap" && r.Keys.Contains("Ctrl+Q"));
         rows.Should().Contain(r => r.Action == "Top view" && r.Keys.Contains("Ctrl+T"));
@@ -1259,8 +1261,8 @@ public class ViewportSelectionTests
     }
 
     [Theory]
-    [InlineData(ViewportKey.W, ViewportModifiers.Shift, "ShowWater")]
-    [InlineData(ViewportKey.G, ViewportModifiers.Shift, "ShowGrass")]
+    [InlineData(ViewportKey.W, ViewportModifiers.Control | ViewportModifiers.Shift, "ShowWater")]
+    [InlineData(ViewportKey.G, ViewportModifiers.Control | ViewportModifiers.Shift, "ShowGrass")]
     [InlineData(ViewportKey.L, ViewportModifiers.None, "Lighting")]
     [InlineData(ViewportKey.B, ViewportModifiers.None, "ShowRoomBounds")]
     public void Session_RenderToggles_FlipTheViewOption(ViewportKey key, ViewportModifiers modifiers, string option)
@@ -1275,11 +1277,14 @@ public class ViewportSelectionTests
             _ => session.Options.Lighting,
         };
         bool shift = modifiers.HasFlag(ViewportModifiers.Shift);
+        bool control = modifiers.HasFlag(ViewportModifiers.Control);
+        if (control) sink.KeyDown(ViewportKey.LeftControl);
         if (shift) sink.KeyDown(ViewportKey.LeftShift);
         sink.KeyDown(key);
         session.Update(0.016f, Width, Height);
         sink.KeyUp(key);
         if (shift) sink.KeyUp(ViewportKey.LeftShift);
+        if (control) sink.KeyUp(ViewportKey.LeftControl);
         session.Update(0.016f, Width, Height);
 
         var after = option switch

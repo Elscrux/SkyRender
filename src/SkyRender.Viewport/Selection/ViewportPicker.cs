@@ -98,6 +98,31 @@ public static class ViewportPicker
         return best;
     }
 
+    /// <summary>Ray-casts solid scene surfaces only: effect-shader shapes, water, editor
+    /// markers, room bounds and wireframe-only pick handles are skipped (they are not
+    /// collision surfaces for ground snapping or placing a navmesh vertex). Returns the
+    /// nearest triangle hit among lighting-shader / plain shapes, or null.</summary>
+    public static ViewportPick? PickSurface(SceneGraph scene, in Ray ray,
+        bool includeDisabledRefs = true, float pixelWorldAtUnitDepth = DefaultPixelScale)
+    {
+        ViewportPick? best = null;
+        foreach (var node in scene.Nodes)
+        {
+            if (!node.Visible) continue;
+            foreach (var shape in node.Shapes)
+            {
+                if (shape.Mesh.IsHiddenByHost || !shape.Pickable || shape.PickEdges) continue;
+                if (shape.Mesh.IsEditorMarker || shape.Mesh.IsRoomBound || shape.Mesh.IsWater || shape.Mesh.IsEffectShader)
+                    continue;
+                if (!includeDisabledRefs && shape.Mesh.IsInitiallyDisabled) continue;
+                if (!ShapeHit(shape, ray, out float distance, out Vector3 point)) continue;
+                if (best == null || distance < best.Distance)
+                    best = new ViewportPick(node, shape, distance, point);
+            }
+        }
+        return best;
+    }
+
     /// <summary>Every node whose drawn geometry overlaps the screen rectangle, nearest
     /// first. Nodes the <paramref name="filter"/> rejects (null = everything) and shapes
     /// flagged not <see cref="SceneShape.Pickable"/> are invisible to the pick. Shapes with

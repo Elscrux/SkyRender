@@ -46,9 +46,21 @@ public static class ViewportKeyNames
         if (binding.Modifiers.HasFlag(ViewportModifiers.Control)) modifiers += "Ctrl+";
         if (binding.Modifiers.HasFlag(ViewportModifiers.Shift)) modifiers += "Shift+";
         if (binding.Modifiers.HasFlag(ViewportModifiers.Alt)) modifiers += "Alt+";
-        string key = binding.IsKey ? Name(binding.Key) : "Left Mouse";
+        string key = binding.IsKey
+            ? Name(binding.Key)
+            : binding.Button switch
+            {
+                ViewportMouseButton.Middle => "Middle Mouse",
+                ViewportMouseButton.Right => "Right Mouse",
+                _ => "Left Mouse",
+            };
         return modifiers + key;
     }
+
+    /// <summary>The display text for every binding of one action, joined ("Shift+N, Ctrl+E")
+    /// — for host UI that names an action's hotkey(s) inline and must follow rebinds.</summary>
+    public static string ActionKeys(InputMap map, ViewportAction action) =>
+        string.Join(", ", map.Bindings(action).Select(Binding));
 
     /// <summary>Every action the map binds, with its bindings joined ("G, or Middle Mouse").
     /// The order is the guide's reading order: navigation, selection, view toggles, editing.
@@ -86,7 +98,7 @@ public static class ViewportKeyNames
         (ViewportAction.ToggleDisabledRefs, "Toggle disabled refs"),
         (ViewportAction.ToggleRoomBounds, "Toggle room bounds"),
         (ViewportAction.ToggleNavmesh, "Toggle navmesh"),
-        (ViewportAction.ToggleNavmeshEdit, "Navmesh edit mode"),
+        (ViewportAction.CycleNavmeshDrawMode, "Cycle navmesh draw mode"),
         (ViewportAction.ToggleGrass, "Toggle grass"),
         (ViewportAction.ToggleWater, "Toggle water"),
         (ViewportAction.ToggleLighting, "Toggle lighting"),
@@ -105,14 +117,19 @@ public static class ViewportKeyNames
         (ViewportAction.NavmeshCreateTriangle, "Navmesh: create triangle"),
         (ViewportAction.NavmeshAddVertex, "Navmesh: add vertex"),
         (ViewportAction.NavmeshRemoveVertex, "Navmesh: remove free vertex"),
-        (ViewportAction.NavmeshDuplicate, "Navmesh: duplicate triangle"),
-        (ViewportAction.NavmeshExtrude, "Navmesh: extrude edge"),
-        (ViewportAction.NavmeshWeldVertices, "Navmesh: weld vertices"),
+        (ViewportAction.NavmeshMergeVertices, "Navmesh: merge vertices"),
+        (ViewportAction.NavmeshCycleVertices, "Navmesh: cycle vertices"),
         (ViewportAction.NavmeshTogglePreferred, "Navmesh: toggle preferred"),
         (ViewportAction.NavmeshToggleWater, "Navmesh: toggle water"),
+        (ViewportAction.NavmeshAxisX, "Navmesh: constrain drag to X"),
+        (ViewportAction.NavmeshAxisY, "Navmesh: constrain drag to Y"),
+        (ViewportAction.NavmeshAxisZ, "Navmesh: constrain drag to Z"),
         (ViewportAction.Undo, "Undo"),
         (ViewportAction.Redo, "Redo"),
         (ViewportAction.LandscapeBrushSmaller, "Brush smaller"),
         (ViewportAction.LandscapeBrushLarger, "Brush larger"),
+        (ViewportAction.LandscapeVertexPaint, "Landscape: vertex paint brush"),
+        (ViewportAction.LandscapeTexturePaint, "Landscape: texture paint brush"),
+        (ViewportAction.LandscapeCycleHeight, "Landscape: cycle heightmap brushes"),
     ];
 }

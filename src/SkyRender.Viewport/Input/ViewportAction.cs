@@ -55,7 +55,7 @@ public enum ViewportAction
     ToggleRoomBounds,
 
     /// <summary>One-shot: show or hide the water surfaces. The session flips
-    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to Ctrl+W by default.</summary>
+    /// <see cref="Session.ViewOptions.ShowWater"/>. Bound to Ctrl+Shift+W by default.</summary>
     ToggleWater,
 
     /// <summary>One-shot: light the scene or render it fullbright (the finished albedo, no
@@ -78,8 +78,8 @@ public enum ViewportAction
     /// back). The host syncs the record's hidden state from the VisibilityChanged event.
     /// Bound to H by default.</summary>
     ToggleSelectionHidden,
-    /// <summary>One-shot: show every hidden node in the scene again. Bound to Ctrl+H and
-    /// Shift+H by default.</summary>
+    /// <summary>One-shot: show every hidden node in the scene again. Bound to Ctrl+H by
+    /// default.</summary>
     UnhideAll,
     /// <summary>One-shot: delete the selected nodes (removes them and their meshes from the
     /// scene graph; the host syncs the record deletion from the Removed event). Bound to
@@ -101,6 +101,16 @@ public enum ViewportAction
     /// <summary>One-shot: grow the landscape brush's radius (hold to repeat). Bound to
     /// Plus by default.</summary>
     LandscapeBrushLarger,
+    /// <summary>One-shot: engage the landscape vertex-colour brush. Bound to Shift+V by
+    /// default (while not editing a navmesh, where Shift+V removes the selected free
+    /// vertices).</summary>
+    LandscapeVertexPaint,
+    /// <summary>One-shot: engage the landscape texture paint brush. Bound to Shift+L by
+    /// default.</summary>
+    LandscapeTexturePaint,
+    /// <summary>One-shot: cycle through the heightmap sculpt brushes (Raise, Lower,
+    /// Flatten, Drag, Smooth). Bound to Shift+H by default.</summary>
+    LandscapeCycleHeight,
 
     /// <summary>One-shot: snapshot the selected nodes onto the session's clipboard (no scene
     /// change, no undo step). Bound to Ctrl+C by default.</summary>
@@ -122,16 +132,16 @@ public enum ViewportAction
     /// to Ctrl+T by default (plain T stays <see cref="TransformScale"/>).</summary>
     TopView,
     /// <summary>One-shot: show or hide the instanced grass. The session flips
-    /// <see cref="Session.ViewOptions.ShowGrass"/>. Bound to Shift+G by default.</summary>
+    /// <see cref="Session.ViewOptions.ShowGrass"/>. Bound to Ctrl+Shift+G by default.</summary>
     ToggleGrass,
 
-    /// <summary>One-shot: show or hide the navmesh overlay. The session flips
-    /// <see cref="Session.ViewOptions.ShowNavmesh"/>. Bound to Shift+N by default.</summary>
+    /// <summary>One-shot: toggle the navmesh show/edit mode. Showing the overlay also edits
+    /// it; the session flips <see cref="Session.ViewOptions.ShowNavmesh"/> and the navmesh
+    /// editor's edit mode together. Bound to Shift+N and Ctrl+E by default.</summary>
     ToggleNavmesh,
-    /// <summary>One-shot: toggle the dedicated navmesh edit mode (turns the overlay on and
-    /// stands down scene selection, the transform gizmo and the landscape tool). Bound to
-    /// Ctrl+Shift+N by default.</summary>
-    ToggleNavmeshEdit,
+    /// <summary>One-shot: cycle the navmesh overlay draw mode between Normal and Always on
+    /// top. Bound to Ctrl+W by default.</summary>
+    CycleNavmeshDrawMode,
     /// <summary>Navmesh edit mode one-shot: split the selected/hovered edge. Bound to X.</summary>
     NavmeshSplitEdge,
     /// <summary>Navmesh edit mode one-shot: create a triangle from three selected vertices.
@@ -142,18 +152,25 @@ public enum ViewportAction
     /// <summary>Navmesh edit mode one-shot: remove the selected free vertices. Bound to
     /// Shift+V.</summary>
     NavmeshRemoveVertex,
-    /// <summary>Navmesh edit mode one-shot: duplicate the selected triangles. Bound to
-    /// Ctrl+D.</summary>
-    NavmeshDuplicate,
-    /// <summary>Navmesh edit mode one-shot: extrude the selected/hovered boundary edge. Bound
-    /// to Shift+X.</summary>
-    NavmeshExtrude,
-    /// <summary>Navmesh edit mode one-shot: weld the selected vertices. Bound to K.</summary>
-    NavmeshWeldVertices,
+    /// <summary>Navmesh edit mode one-shot: merge the ordered selected vertices onto the
+    /// first-selected vertex, removing the others. Bound to Q.</summary>
+    NavmeshMergeVertices,
+    /// <summary>Navmesh edit mode one-shot: with two vertices selected, cycle the pair to
+    /// another edge of the same triangle. Bound to Tab.</summary>
+    NavmeshCycleVertices,
     /// <summary>Navmesh edit mode one-shot: toggle Preferred on the selected triangles. Bound
     /// to P.</summary>
     NavmeshTogglePreferred,
     /// <summary>Navmesh edit mode one-shot: toggle Water on the selected triangles. Bound to
     /// U.</summary>
     NavmeshToggleWater,
+    /// <summary>Held during a navmesh drag: constrain movement to the world X axis. Bound
+    /// to X by default.</summary>
+    NavmeshAxisX,
+    /// <summary>Held during a navmesh drag: constrain movement to the world Y axis. Bound
+    /// to Y by default.</summary>
+    NavmeshAxisY,
+    /// <summary>Held during a navmesh drag: constrain movement to the world Z axis. Bound
+    /// to Z by default.</summary>
+    NavmeshAxisZ,
 }

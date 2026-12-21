@@ -16,8 +16,9 @@ using TKNVec4 = OpenTK.Mathematics.Vector4;
 
 namespace SkyRender.Tests;
 
-/// <summary>Core navmesh contracts: topology maintenance (edge links, overlap, split, weld,
-/// create/duplicate/extrude, delete, flags) and CPU picking — all GL-free.</summary>
+/// <summary>Core navmesh contracts: topology maintenance (edge links, overlap, split, merge,
+/// connected triangles, delete, flags), CPU picking and the editor's selection/drag/snap
+/// workflows — all GL-free.</summary>
 public class NavmeshTests
 {
     private const int Width = 800;
@@ -65,8 +66,9 @@ public class NavmeshTests
         var doc = QuadWithTwoTriangles();
         doc.Triangles.Should().OnlyContain(t => !t.Flags.HasFlag(NavmeshTriangleFlags.Overlapping));
 
-        var copy = NavmeshTopology.DuplicateTriangle(doc, 0);
-        copy.Should().NotBeNull();
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 2));
+        NavmeshTopology.RecomputeEdgeLinks(doc);
+        NavmeshTopology.RecomputeOverlaps(doc);
         doc.Triangles[0].Flags.Should().HaveFlag(NavmeshTriangleFlags.Overlapping);
         doc.Triangles[^1].Flags.Should().HaveFlag(NavmeshTriangleFlags.Overlapping);
         doc.Triangles[1].Flags.Should().NotHaveFlag(NavmeshTriangleFlags.Overlapping, "the neighbour only shares an edge");
@@ -128,7 +130,7 @@ public class NavmeshTests
     }
 
     [Fact]
-    public void WeldVertices_CollapsesSharedEdgeAndCompactsVertices()
+    public void MergeVertices_UsesFirstSelectedAsAnchorAndCompactsVertices()
     {
         var doc = MakeDocument(
             new NVec3(0, 0, 0), new NVec3(10, 0, 0), new NVec3(10, 10, 0), new NVec3(0, 10, 0),
@@ -137,18 +139,36 @@ public class NavmeshTests
         doc.MutableTriangles.Add(new NavmeshTriangleState(0, 2, 3));
         doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 4));
 
-        NavmeshTopology.WeldVertices(doc, [0, 2]).Should().BeTrue();
+        int? anchor = NavmeshTopology.MergeVertices(doc, [2, 0]);
+        anchor.Should().Be(1, "old vertex 2 compacts to index 1 after old vertex 0 is removed");
 
-        doc.Vertices.Count.Should().Be(4, "one of the two welded vertices was removed");
-        doc.Vertices[0].Should().Be(new NVec3(5, 5, 0), "the survivor sits at the average of the pair");
+        doc.Vertices.Count.Should().Be(4, "the later selected vertex was removed");
+        doc.Vertices[anchor!.Value].Should().Be(new NVec3(10, 10, 0), "the first-selected anchor keeps its position");
         doc.Triangles[0].Flags.Should().HaveFlag(NavmeshTriangleFlags.Deleted, "shared-edge triangles collapse");
         doc.Triangles[1].Flags.Should().HaveFlag(NavmeshTriangleFlags.Deleted);
-        doc.Triangles[2].Flags.Should().NotHaveFlag(NavmeshTriangleFlags.Deleted, "a triangle using only one welded vertex survives");
-        doc.Triangles[2].Vertex0.Should().Be(0);
-        doc.Triangles[2].Vertex1.Should().Be(1);
-        doc.Triangles[2].Vertex2.Should().Be(3, "old vertex 4 was remapped to 3 after compaction");
+        doc.Triangles[2].Flags.Should().NotHaveFlag(NavmeshTriangleFlags.Deleted, "a triangle using only one merged vertex survives");
+        doc.Triangles[2].Vertex0.Should().Be(1, "old vertex 0 moved onto the anchor");
+        doc.Triangles[2].Vertex1.Should().Be(0, "old vertex 1 compacted to 0");
+        doc.Triangles[2].Vertex2.Should().Be(3, "old vertex 4 compacted to 3");
         doc.MutableTriangles.All(t => t.Vertex0 < doc.Vertices.Count && t.Vertex1 < doc.Vertices.Count && t.Vertex2 < doc.Vertices.Count)
             .Should().BeTrue();
+    }
+
+    [Fact]
+    public void ConnectedTriangles_FloodFillsSharedEdgesAndIgnoresDeletedTriangles()
+    {
+        var doc = MakeDocument(
+            new NVec3(0, 0, 0), new NVec3(10, 0, 0), new NVec3(10, 10, 0), new NVec3(0, 10, 0),
+            new NVec3(30, 0, 0), new NVec3(40, 0, 0), new NVec3(35, 10, 0));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 2));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 2, 3));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(4, 5, 6));
+
+        NavmeshTopology.ConnectedTriangles(doc, [0]).Should().BeEquivalentTo([0, 1]);
+        NavmeshTopology.ConnectedTriangles(doc, [2]).Should().BeEquivalentTo([2]);
+
+        NavmeshTopology.DeleteTriangles(doc, [1]);
+        NavmeshTopology.ConnectedTriangles(doc, [0]).Should().BeEquivalentTo([0]);
     }
 
     [Fact]
@@ -172,48 +192,27 @@ public class NavmeshTests
     }
 
     [Fact]
-    public void DuplicateTriangle_CreatesFreshVerticesAndInheritsFlags()
+    public void Picker_RespectsEnabledElementKinds()
     {
-        var doc = QuadWithTwoTriangles();
-        doc.MutableTriangles[0] = doc.Triangles[0] with { Flags = NavmeshTriangleFlags.Preferred | NavmeshTriangleFlags.Water };
-        int? copyIndex = NavmeshTopology.DuplicateTriangle(doc, 0);
-        copyIndex.Should().Be(2);
-        doc.Vertices.Count.Should().Be(7, "three fresh vertices are appended");
-        var copy = doc.Triangles[2];
-        copy.Flags.Should().HaveFlag(NavmeshTriangleFlags.Preferred);
-        copy.Flags.Should().HaveFlag(NavmeshTriangleFlags.Water);
-        copy.Vertex0.Should().Be(4);
-        copy.Vertex1.Should().Be(5);
-        copy.Vertex2.Should().Be(6);
-    }
+        var registry = new NavmeshRegistry();
+        var doc = registry.Register(MakeFloorDocument(new NVec3(-100, -100, 0), new NVec3(100, -100, 0), new NVec3(0, 100, 0)));
+        var camera = FloorCamera();
+        var vertexScreen = ScreenOf(camera, doc.Vertices[0]);
+        var centroid = ScreenOf(camera, (doc.Vertices[0] + doc.Vertices[1] + doc.Vertices[2]) / 3f);
 
-    [Fact]
-    public void ExtrudeEdge_BoundaryEdgeAddsAdjacentTriangleAndRejectsSharedEdge()
-    {
-        var doc = MakeDocument(new NVec3(0, 0, 0), new NVec3(10, 0, 0), new NVec3(0, 10, 0));
-        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 2,
-            Flags: NavmeshTriangleFlags.Preferred, CoverFlags: 3, IsCover: true));
+        var edge = NavmeshPicker.Pick(registry, camera, vertexScreen.X, vertexScreen.Y, Width, Height,
+            includeVertices: false);
+        edge.Should().NotBeNull();
+        edge!.Value.Kind.Should().Be(NavmeshElementKind.Edge, "with vertices disabled the vertex handle's edge wins");
 
-        NavmeshTopology.RecomputeEdgeLinks(doc);
-        int? created = NavmeshTopology.ExtrudeEdge(doc, 0, 0);   // edge v0-v1 along +X
-        created.Should().Be(1);
-        doc.Vertices.Count.Should().Be(4);
-        var apex = doc.Vertices[3];
-        apex.Y.Should().BeLessThan(0f, "the apex extends outward away from the opposite vertex");
-        apex.Y.Should().BeApproximately(-10f, 0.01f);
-        var source = doc.Triangles[0];
-        var extruded = doc.Triangles[1];
-        extruded.Flags.Should().HaveFlag(NavmeshTriangleFlags.Preferred);
-        extruded.CoverFlags.Should().Be(3);
-        extruded.IsCover.Should().BeTrue();
-        var sourceNormal = NavmeshTopology.TriangleNormal(doc.Vertices[source.Vertex0], doc.Vertices[source.Vertex1], doc.Vertices[source.Vertex2]);
-        var newNormal = NavmeshTopology.TriangleNormal(doc.Vertices[extruded.Vertex0], doc.Vertices[extruded.Vertex1], doc.Vertices[extruded.Vertex2]);
-        NVec3.Dot(NVec3.Normalize(sourceNormal), NVec3.Normalize(newNormal)).Should().BeApproximately(1f, 0.001f);
-        source.EdgeLink(0).Should().Be(1);
-        extruded.EdgeLink(0).Should().Be(0, "the shared edge links back");
+        var triangle = NavmeshPicker.Pick(registry, camera, centroid.X, centroid.Y, Width, Height,
+            includeVertices: false, includeEdges: false, includeTriangles: true);
+        triangle.Should().NotBeNull();
+        triangle!.Value.Kind.Should().Be(NavmeshElementKind.Triangle);
 
-        // Now edge v0-v1 is shared; extruding it again is refused.
-        NavmeshTopology.ExtrudeEdge(doc, 0, 0).Should().BeNull();
+        var interior = NavmeshPicker.Pick(registry, camera, centroid.X, centroid.Y, Width, Height,
+            includeTriangles: false);
+        interior.Should().BeNull("with triangles disabled the interior picks nothing");
     }
 
     [Fact]
@@ -329,28 +328,30 @@ public class NavmeshTests
         session.Update(0.016f, Width, Height);
     }
 
-    private static void ClickAt(ViewportSession session, float x, float y, bool control = false)
+    private static void ClickAt(ViewportSession session, float x, float y, bool control = false, bool shift = false)
     {
         var sink = (IViewportInputSink)session;
         sink.PointerMove(x, y);
         session.Update(0.016f, Width, Height);
         if (control) sink.KeyDown(ViewportKey.LeftControl);
+        if (shift) sink.KeyDown(ViewportKey.LeftShift);
         sink.ButtonDown(ViewportMouseButton.Left);
         session.Update(0.016f, Width, Height);
         sink.ButtonUp(ViewportMouseButton.Left);
+        if (shift) sink.KeyUp(ViewportKey.LeftShift);
         if (control) sink.KeyUp(ViewportKey.LeftControl);
         session.Update(0.016f, Width, Height);
     }
 
     [Fact]
-    public void Session_ToggleNavmeshAndEditMode_ShowsOverlayAndStandsSceneToolsDown()
+    public void Session_ToggleNavmesh_ShowsAndEditsTogetherAndStandsSceneToolsDown()
     {
         var session = NewNavSession();
         var state = MakeFloorDocument(
             new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
         session.Navmesh.Register(state);
-        // A scene node covering the same point: in edit mode the navmesh triangle, not the
-        // scene node, is picked.
+        // A scene node covering the same point: while the navmesh is shown (and therefore
+        // editable) the navmesh triangle, not the scene node, is picked.
         var scene = session.Scene!;
         var node = scene.AddNode(1, "floor");
         node.AddShape(ViewportSelectionTests.TriangleMesh(), null);
@@ -359,22 +360,30 @@ public class NavmeshTests
         session.Options.ShowNavmesh.Should().BeFalse();
         PressKey(session, ViewportKey.N, ViewportKey.LeftShift);
         session.Options.ShowNavmesh.Should().BeTrue("Shift+N shows the navmesh overlay");
-        session.NavmeshEditor.EditMode.Should().BeFalse();
-
-        PressKey(session, ViewportKey.N, ViewportKey.LeftControl, ViewportKey.LeftShift);
-        session.NavmeshEditor.EditMode.Should().BeTrue("Ctrl+Shift+N enters edit mode");
-        session.Options.ShowNavmesh.Should().BeTrue();
+        session.NavmeshEditor.EditMode.Should().BeTrue("showing the navmesh is the edit mode");
         session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.None, "the landscape tool is mutually exclusive");
 
         var centre = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
         ClickAt(session, centre.X, centre.Y);
-        session.NavmeshEditor.SelectedTriangles.Should().Contain(0, "the navmesh pick owns the click in edit mode");
-        session.Selection!.Nodes.Should().BeEmpty("scene selection stands down in edit mode");
+        session.NavmeshEditor.SelectedTriangles.Should().Contain(0, "the navmesh pick owns the click while editing");
+        session.Selection!.Nodes.Should().BeEmpty("scene selection stands down while editing");
 
-        // Hiding the overlay while editing exits edit mode too.
-        PressKey(session, ViewportKey.N, ViewportKey.LeftShift);
+        // Ctrl+E is the same one-mode toggle: hiding also exits editing.
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
         session.Options.ShowNavmesh.Should().BeFalse();
         session.NavmeshEditor.EditMode.Should().BeFalse();
+
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        session.Options.ShowNavmesh.Should().BeTrue("Ctrl+E shows the navmesh");
+        session.NavmeshEditor.EditMode.Should().BeTrue();
+
+        // A host setting the view option directly keeps the same invariant.
+        session.ApplyView(options => options with { ShowNavmesh = false });
+        session.Update(0.016f, Width, Height);
+        session.NavmeshEditor.EditMode.Should().BeFalse("hiding the navmesh exits editing");
+        session.ApplyView(options => options with { ShowNavmesh = true });
+        session.Update(0.016f, Width, Height);
+        session.NavmeshEditor.EditMode.Should().BeTrue("showing the navmesh enters editing");
         session.Dispose();
     }
 
@@ -387,7 +396,7 @@ public class NavmeshTests
         session.Navmesh.Register(state);
         session.Gizmo.GridSnapEnabled = true;
         session.Gizmo.GridSnapStep = 10f;
-        PressKey(session, ViewportKey.N, ViewportKey.LeftControl, ViewportKey.LeftShift);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
         session.NavmeshEditor.EditMode.Should().BeTrue();
 
         var changed = new List<NavmeshChangedEvent>();
@@ -433,7 +442,7 @@ public class NavmeshTests
         session.Navmesh.Register(state);
         var scene = session.Scene!;
         scene.AddNode(1, "floor").AddShape(ViewportSelectionTests.TriangleMesh(), null);
-        PressKey(session, ViewportKey.N, ViewportKey.LeftControl, ViewportKey.LeftShift);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
 
         var centroid = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
         ClickAt(session, centroid.X, centroid.Y);
@@ -456,7 +465,7 @@ public class NavmeshTests
         var state = MakeFloorDocument(
             new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
         session.Navmesh.Register(state);
-        PressKey(session, ViewportKey.N, ViewportKey.LeftControl, ViewportKey.LeftShift);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
         var centroid = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
         ClickAt(session, centroid.X, centroid.Y);
         session.NavmeshEditor.SelectedTriangles.Should().Contain(0);
@@ -468,13 +477,6 @@ public class NavmeshTests
         session.Navmesh.Find(Key)!.Triangles[0].Flags.Should().NotHaveFlag(NavmeshTriangleFlags.Preferred);
         PressKey(session, ViewportKey.U);
         session.Navmesh.Find(Key)!.Triangles[0].Flags.Should().HaveFlag(NavmeshTriangleFlags.Water);
-
-        // Ctrl+D duplicates the selected triangle, selecting the copy.
-        PressKey(session, ViewportKey.D, ViewportKey.LeftControl);
-        var doc = session.Navmesh.Find(Key)!;
-        doc.Triangles.Should().HaveCount(2);
-        doc.Triangles[1].Flags.Should().HaveFlag(NavmeshTriangleFlags.Water, "duplicates inherit flags");
-        session.NavmeshEditor.SelectedTriangles.Should().Contain(1);
         session.Dispose();
     }
 
@@ -486,7 +488,7 @@ public class NavmeshTests
         var state = MakeFloorDocument(
             new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
         session.Navmesh.Register(state with { Cell = cell });
-        PressKey(session, ViewportKey.N, ViewportKey.LeftControl, ViewportKey.LeftShift);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
         var centroid = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
         ClickAt(session, centroid.X, centroid.Y);
         session.NavmeshEditor.SelectedTriangles.Should().Contain(0);
@@ -512,11 +514,743 @@ public class NavmeshTests
     {
         var session = NewNavSession();
         var rows = session.Keybinds();
-        rows.Should().Contain(r => r.Action == "Toggle navmesh" && r.Keys.Contains("Shift+N"));
-        rows.Should().Contain(r => r.Action == "Navmesh edit mode" && r.Keys.Contains("Ctrl+Shift+N"));
+        rows.Should().Contain(r => r.Action == "Toggle navmesh" &&
+            r.Keys.Contains("Shift+N") && r.Keys.Contains("Ctrl+E"));
+        ViewportKeyNames.ActionKeys(session.Input, ViewportAction.ToggleNavmesh)
+            .Should().Be("Shift+N, Ctrl+E", "inline tutorial text lists every bound hotkey");
+        rows.Should().Contain(r => r.Action == "Cycle navmesh draw mode" && r.Keys.Contains("Ctrl+W"));
+        rows.Should().NotContain(r => r.Action == "Navmesh edit mode");
+        rows.Should().Contain(r => r.Action == "Landscape: vertex paint brush" && r.Keys.Contains("Shift+V"));
+        rows.Should().Contain(r => r.Action == "Landscape: texture paint brush" && r.Keys.Contains("Shift+L"));
+        rows.Should().Contain(r => r.Action == "Landscape: cycle heightmap brushes" && r.Keys.Contains("Shift+H"));
         rows.Should().Contain(r => r.Action == "Navmesh: split edge" && r.Keys.Contains("X"));
+        rows.Should().Contain(r => r.Action == "Navmesh: merge vertices" && r.Keys.Contains("Q"));
+        rows.Should().Contain(r => r.Action == "Navmesh: cycle vertices" && r.Keys.Contains("Tab"));
         rows.Should().Contain(r => r.Action == "Navmesh: toggle water" && r.Keys.Contains("U"));
+        rows.Should().NotContain(r => r.Action.Contains("extrude", StringComparison.OrdinalIgnoreCase));
+        rows.Should().NotContain(r => r.Action.Contains("duplicate triangle", StringComparison.OrdinalIgnoreCase));
         session.Dispose();
+    }
+
+    [Fact]
+    public void Picker_PickArea_SelectsOnlyFullyCoveredElements()
+    {
+        var registry = new NavmeshRegistry();
+        var doc = registry.Register(MakeFloorDocument(
+            new NVec3(-100, -100, 0), new NVec3(100, -100, 0), new NVec3(0, 100, 0)));
+        var camera = FloorCamera();
+        var v0 = ScreenOf(camera, doc.Vertices[0]);
+        var v1 = ScreenOf(camera, doc.Vertices[1]);
+        var v2 = ScreenOf(camera, doc.Vertices[2]);
+
+        var aroundV0 = NavmeshPicker.PickArea(registry, camera,
+            v0.X - 12, v0.Y - 12, v0.X + 12, v0.Y + 12, Width, Height);
+        aroundV0.Should().NotBeNull();
+        aroundV0!.Vertices.Should().BeEquivalentTo([0]);
+        aroundV0.Edges.Should().BeEmpty("edges are not fully inside the rectangle");
+        aroundV0.Triangles.Should().BeEmpty("only one corner of the triangle is covered");
+
+        var aroundEdge01 = NavmeshPicker.PickArea(registry, camera,
+            MathF.Min(v0.X, v1.X) - 12, MathF.Min(v0.Y, v1.Y) - 12,
+            MathF.Max(v0.X, v1.X) + 12, MathF.Max(v0.Y, v1.Y) + 12, Width, Height);
+        aroundEdge01.Should().NotBeNull();
+        aroundEdge01!.Vertices.Should().BeEquivalentTo([0, 1]);
+        aroundEdge01.Edges.Should().ContainSingle("both endpoints of edge 0-1 are covered");
+        aroundEdge01.Triangles.Should().BeEmpty("the third vertex is outside");
+
+        float minX = MathF.Min(v0.X, MathF.Min(v1.X, v2.X));
+        float maxX = MathF.Max(v0.X, MathF.Max(v1.X, v2.X));
+        float minY = MathF.Min(v0.Y, MathF.Min(v1.Y, v2.Y));
+        float maxY = MathF.Max(v0.Y, MathF.Max(v1.Y, v2.Y));
+        var full = NavmeshPicker.PickArea(registry, camera, minX - 5, minY - 5, maxX + 5, maxY + 5,
+            Width, Height);
+        full.Should().NotBeNull();
+        full!.Vertices.Should().BeEquivalentTo([0, 1, 2]);
+        full.Edges.Should().HaveCount(3);
+        full.Triangles.Should().BeEquivalentTo([0]);
+    }
+
+    [Fact]
+    public void Picker_PickArea_IntersectsEnabledElementsAndDeduplicatesEdges()
+    {
+        var registry = new NavmeshRegistry();
+        var doc = registry.Register(LargeQuadState());
+        var camera = FloorCamera();
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        foreach (var v in doc.Vertices)
+        {
+            var s = ScreenOf(camera, v);
+            minX = MathF.Min(minX, s.X); maxX = MathF.Max(maxX, s.X);
+            minY = MathF.Min(minY, s.Y); maxY = MathF.Max(maxY, s.Y);
+        }
+
+        var area = NavmeshPicker.PickArea(registry, camera, minX - 20, minY - 20, maxX + 20, maxY + 20, Width, Height);
+        area.Should().NotBeNull();
+        area!.Navmesh.Should().Be(Key);
+        area.Vertices.Should().BeEquivalentTo([0, 1, 2, 3]);
+        area.Triangles.Should().BeEquivalentTo([0, 1]);
+        area.Edges.Should().HaveCount(5, "the shared diagonal is only one edge");
+        area.Edges.Should().OnlyContain(e => e.Kind == NavmeshElementKind.Edge);
+
+        var edgesOnly = NavmeshPicker.PickArea(registry, camera, minX - 20, minY - 20, maxX + 20, maxY + 20,
+            Width, Height, includeVertices: false, includeEdges: true, includeTriangles: false);
+        edgesOnly.Should().NotBeNull();
+        edgesOnly!.Vertices.Should().BeEmpty();
+        edgesOnly.Triangles.Should().BeEmpty();
+        edgesOnly.Edges.Should().HaveCount(5);
+    }
+
+    [Fact]
+    public void Session_SelectionMix_CtrlClickTogglesAndShiftReplaces()
+    {
+        var session = NewNavSession();
+        var state = LargeQuadState();
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+
+        var tri0 = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
+        var tri1 = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[2] + state.Vertices[3]) / 3f);
+        var v0 = ScreenOf(session.Camera, state.Vertices[0]);
+        var v1 = ScreenOf(session.Camera, state.Vertices[1]);
+        var v2 = ScreenOf(session.Camera, state.Vertices[2]);
+
+        ClickAt(session, tri0.X, tri0.Y);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0]);
+        ClickAt(session, tri1.X, tri1.Y, control: true);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0, 1]);
+        ClickAt(session, tri1.X, tri1.Y, control: true);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0]);
+
+        ClickAt(session, tri1.X, tri1.Y, shift: true);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([1], "Shift is not additive");
+
+        ClickAt(session, v0.X, v0.Y);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEmpty();
+        ClickAt(session, v1.X, v1.Y, control: true);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0, 1);
+        ClickAt(session, v0.X, v0.Y, control: true);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(1);
+        ClickAt(session, tri0.X, tri0.Y, control: true);
+        session.NavmeshEditor.SelectedTriangles.Should().Contain(0);
+        session.NavmeshEditor.SelectedVertices.Should().Equal([1]); // mixed selection keeps both kinds
+
+        ClickAt(session, v2.X, v2.Y);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(2);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEmpty();
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_CtrlDragRectangle_ReplacesSelectionWithAllEnabledIntersectingElements()
+    {
+        var session = NewNavSession();
+        var state = LargeQuadState();
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        foreach (var v in state.Vertices)
+        {
+            var s = ScreenOf(session.Camera, v);
+            minX = MathF.Min(minX, s.X); maxX = MathF.Max(maxX, s.X);
+            minY = MathF.Min(minY, s.Y); maxY = MathF.Max(maxY, s.Y);
+        }
+
+        void DragRect()
+        {
+            var sink = (IViewportInputSink)session;
+            sink.PointerMove(minX - 20, minY - 20);
+            session.Update(0.016f, Width, Height);
+            sink.KeyDown(ViewportKey.LeftControl);
+            sink.ButtonDown(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+            sink.PointerMove(maxX + 20, maxY + 20);
+            session.Update(0.016f, Width, Height);
+            sink.ButtonUp(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+            sink.KeyUp(ViewportKey.LeftControl);
+            session.Update(0.016f, Width, Height);
+        }
+
+        DragRect();
+        session.NavmeshEditor.SelectedVertices.Should().BeEquivalentTo([0, 1, 2, 3]);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0, 1]);
+        session.NavmeshEditor.SelectedEdges.Should().HaveCount(5);
+
+        session.NavmeshEditor.SelectTriangles = false;
+        DragRect();
+        session.NavmeshEditor.SelectedVertices.Should().BeEquivalentTo([0, 1, 2, 3], "rectangle replaces the selection");
+        session.NavmeshEditor.SelectedTriangles.Should().BeEmpty("disabled triangles are excluded");
+        session.NavmeshEditor.SelectedEdges.Should().HaveCount(5);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_CtrlDrag_ExposesAreaRectangleForOverlay()
+    {
+        var session = NewNavSession();
+        session.Navmesh.Register(LargeQuadState());
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var sink = (IViewportInputSink)session;
+        sink.PointerMove(200, 220);
+        session.Update(0.016f, Width, Height);
+        sink.KeyDown(ViewportKey.LeftControl);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(520, 470);
+        session.Update(0.016f, Width, Height);
+
+        var rect = session.NavmeshEditor.AreaSelectionRectangle;
+        rect.Should().NotBeNull();
+        rect!.Value.FromX.Should().Be(200);
+        rect.Value.FromY.Should().Be(220);
+        rect.Value.ToX.Should().Be(520);
+        rect.Value.ToY.Should().Be(470);
+
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.KeyUp(ViewportKey.LeftControl);
+        session.Update(0.016f, Width, Height);
+        session.NavmeshEditor.AreaSelectionRectangle.Should().BeNull();
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_TabCyclesTwoSelectedVerticesAroundSameTriangle()
+    {
+        var session = NewNavSession();
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var v0 = ScreenOf(session.Camera, state.Vertices[0]);
+        var v1 = ScreenOf(session.Camera, state.Vertices[1]);
+        ClickAt(session, v0.X, v0.Y);
+        ClickAt(session, v1.X, v1.Y, control: true);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0, 1);
+
+        PressKey(session, ViewportKey.Tab);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(1, 2);
+        PressKey(session, ViewportKey.Tab);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(2, 0);
+        PressKey(session, ViewportKey.Tab);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0, 1);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_AxisConstrainedDrag_MovesOnlyAlongHeldAxis()
+    {
+        var session = NewNavSession();
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var changed = new List<NavmeshChangedEvent>();
+        session.NavmeshEditor.Changed += e => changed.Add(e);
+
+        void DragHeld(ViewportKey axis)
+        {
+            var sink = (IViewportInputSink)session;
+            var start = ScreenOf(session.Camera, session.Navmesh.Find(Key)!.Vertices[0]);
+            sink.PointerMove(start.X, start.Y);
+            session.Update(0.016f, Width, Height);
+            sink.ButtonDown(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+            sink.KeyDown(axis);
+            sink.PointerMove(start.X + 100f, start.Y - 100f);
+            session.Update(0.016f, Width, Height);
+            sink.ButtonUp(ViewportMouseButton.Left);
+            session.Update(0.016f, Width, Height);
+            sink.KeyUp(axis);
+            session.Update(0.016f, Width, Height);
+        }
+
+        DragHeld(ViewportKey.Z);
+        changed.Should().ContainSingle();
+        var zMoved = session.Navmesh.Find(Key)!.Vertices[0];
+        zMoved.X.Should().Be(state.Vertices[0].X, "Z constraint keeps X locked");
+        zMoved.Y.Should().Be(state.Vertices[0].Y, "Z constraint keeps Y locked");
+        zMoved.Z.Should().NotBe(state.Vertices[0].Z, "Z constraint moves along world up");
+
+        session.Undo();
+        changed.Clear();
+        DragHeld(ViewportKey.X);
+        changed.Should().ContainSingle();
+        var xMoved = session.Navmesh.Find(Key)!.Vertices[0];
+        xMoved.Y.Should().Be(state.Vertices[0].Y, "X constraint keeps Y locked");
+        xMoved.Z.Should().Be(state.Vertices[0].Z, "X constraint keeps Z locked");
+        xMoved.X.Should().NotBe(state.Vertices[0].X, "X constraint moves along world X");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_F_SnapsSelectedVerticesToGround()
+    {
+        var session = NewNavSession();
+        var floor = new GlMesh
+        {
+            CpuPositions =
+            [
+                MeshPosition(new NVec3(-500, -500, 0)),
+                MeshPosition(new NVec3(500, -500, 0)),
+                MeshPosition(new NVec3(0, 500, 0)),
+            ],
+        };
+        session.Scene!.AddNode(1, "floor").AddShape(floor, null);
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 20), new NVec3(80, -80, 20), new NVec3(0, 80, 20));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var v0 = ScreenOf(session.Camera, state.Vertices[0]);
+        ClickAt(session, v0.X, v0.Y);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0);
+
+        PressKey(session, ViewportKey.F);
+        var snapped = session.Navmesh.Find(Key)!.Vertices[0];
+        snapped.X.Should().BeApproximately(state.Vertices[0].X, 1e-3f);
+        snapped.Y.Should().BeApproximately(state.Vertices[0].Y, 1e-3f);
+        snapped.Z.Should().BeApproximately(0f, 1e-3f, "the vertex dropped onto the floor mesh");
+        session.CanUndo.Should().Be(1);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_F_SelectsConnectedTrianglesFromClickedTriangle()
+    {
+        var session = NewNavSession();
+        var doc = MakeDocument(
+            new NVec3(-100, -100, 0), new NVec3(0, -100, 0), new NVec3(0, 0, 0), new NVec3(-100, 0, 0),
+            new NVec3(50, -100, 0), new NVec3(100, -100, 0), new NVec3(75, -50, 0));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 2));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 2, 3));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(4, 5, 6));
+        NavmeshTopology.RecomputeEdgeLinks(doc);
+        NavmeshTopology.RecomputeOverlaps(doc);
+        var state = doc.Snapshot();
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+
+        var seed = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
+        ClickAt(session, seed.X, seed.Y);
+        session.NavmeshEditor.SelectedTriangles.Should().Contain(0);
+        PressKey(session, ViewportKey.F);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0, 1],
+            "F flood-fills the component connected through shared edges only");
+        session.CanUndo.Should().Be(0, "connected selection is not a geometry edit");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_V_AddsVertexAtPointerOnSurface()
+    {
+        var session = NewNavSession();
+        var floor = new GlMesh
+        {
+            CpuPositions =
+            [
+                MeshPosition(new NVec3(-2000, -2000, 0)),
+                MeshPosition(new NVec3(2000, -2000, 0)),
+                MeshPosition(new NVec3(0, 2000, 0)),
+            ],
+        };
+        session.Scene!.AddNode(1, "floor").AddShape(floor, null);
+        session.Navmesh.Register(NavmeshState.Empty(Key));
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+
+        const float px = 455f, py = 265f;
+        var ray = ViewportPicker.RayFromScreen(session.Camera, px, py, Width, Height);
+        var origin = ReferencePlacement.ToWorldSpace(new OpenTK.Mathematics.Vector3(ray.Origin.X, ray.Origin.Y, ray.Origin.Z));
+        var dir = ReferencePlacement.ToWorldSpace(new OpenTK.Mathematics.Vector3(ray.Direction.X, ray.Direction.Y, ray.Direction.Z));
+        dir = NVec3.Normalize(dir);
+        var t = -origin.Z / dir.Z;
+        var expected = origin + dir * t;
+
+        var sink = (IViewportInputSink)session;
+        sink.PointerMove(px, py);
+        session.Update(0.016f, Width, Height);
+        PressKey(session, ViewportKey.V);
+
+        var doc = session.Navmesh.Find(Key)!;
+        doc.Vertices.Should().ContainSingle("V places a free vertex at the pointer");
+        doc.Vertices[0].X.Should().BeApproximately(expected.X, 0.5f);
+        doc.Vertices[0].Y.Should().BeApproximately(expected.Y, 0.5f);
+        doc.Vertices[0].Z.Should().BeApproximately(0f, 0.5f);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_Q_MergesVerticesAndDoesNotFlyDown()
+    {
+        var session = NewNavSession();
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var v0 = ScreenOf(session.Camera, state.Vertices[0]);
+        var v1 = ScreenOf(session.Camera, state.Vertices[1]);
+        ClickAt(session, v0.X, v0.Y);
+        ClickAt(session, v1.X, v1.Y, control: true);
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0, 1);
+        var targetBefore = session.Camera.Target;
+
+        PressKey(session, ViewportKey.Q);
+        var doc = session.Navmesh.Find(Key)!;
+        doc.Vertices.Should().HaveCount(2, "the later selected vertex is removed and indices compact");
+        doc.Vertices[0].Should().Be(state.Vertices[0], "the first-selected anchor keeps its position");
+        doc.Triangles[0].IsLive.Should().BeFalse("the collapsed triangle is deleted");
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0);
+        session.Camera.Target.Should().Be(targetBefore, "Q merges instead of flying down in edit mode");
+        session.CanUndo.Should().Be(1);
+
+        session.Undo();
+        session.Navmesh.Find(Key)!.Vertices.Should().HaveCount(3);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void NavmeshDrawMode_DefaultsToDepthTestedAndUpdatesThroughViewOptions()
+    {
+        using var session = NewNavSession();
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.DepthTested);
+        NavmeshVisuals.UsesDepthTest(NavmeshDrawMode.DepthTested).Should().BeTrue();
+        NavmeshVisuals.UsesDepthTest(NavmeshDrawMode.AlwaysOnTop).Should().BeFalse();
+
+        session.ApplyView(options => options with { NavmeshDrawMode = NavmeshDrawMode.AlwaysOnTop });
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.AlwaysOnTop);
+
+        session.ApplyView(options => options with { ShowNavmesh = true });
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.AlwaysOnTop,
+            "other view-option changes preserve the selected draw mode");
+    }
+
+    [Fact]
+    public void Picker_PicksAndAreaSelectsFreeVertices()
+    {
+        var registry = new NavmeshRegistry();
+        var doc = registry.Register(new NavmeshState(Key, null, [new NVec3(-50, 0, 0)], []));
+        var camera = FloorCamera();
+        var screen = ScreenOf(camera, doc.Vertices[0]);
+
+        var pick = NavmeshPicker.Pick(registry, camera, screen.X, screen.Y, Width, Height);
+        pick.Should().NotBeNull("a free vertex has a handle even before any triangle uses it");
+        pick!.Value.Kind.Should().Be(NavmeshElementKind.Vertex);
+        pick.Value.Vertex.Should().Be(0);
+
+        var area = NavmeshPicker.PickArea(registry, camera,
+            screen.X - 12, screen.Y - 12, screen.X + 12, screen.Y + 12, Width, Height);
+        area.Should().NotBeNull();
+        area!.Vertices.Should().BeEquivalentTo([0]);
+        area.Triangles.Should().BeEmpty();
+        area.Edges.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Session_VAndShiftV_AddAndRemoveFreeVertexAndShiftVSelectsLandscapeBrushWhenNotEditing()
+    {
+        var session = NewNavSession();
+        session.Navmesh.Register(NavmeshState.Empty(Key));
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        session.NavmeshEditor.EditMode.Should().BeTrue();
+
+        const float px = 455f, py = 265f;
+        var sink = (IViewportInputSink)session;
+        sink.PointerMove(px, py);
+        session.Update(0.016f, Width, Height);
+        PressKey(session, ViewportKey.V);
+
+        var doc = session.Navmesh.Find(Key)!;
+        doc.Vertices.Should().ContainSingle("V places a free vertex");
+        session.NavmeshEditor.SelectedVertices.Should().Equal(0);
+        var pick = NavmeshPicker.Pick(session.Navmesh, session.Camera, px, py, Width, Height);
+        pick.Should().NotBeNull("the newly added free vertex is pickable");
+        pick!.Value.Kind.Should().Be(NavmeshElementKind.Vertex);
+        pick.Value.Vertex.Should().Be(0);
+
+        PressKey(session, ViewportKey.V, ViewportKey.LeftShift);
+        session.Navmesh.Find(Key)!.Vertices.Should().BeEmpty("Shift+V removes the selected free vertex while editing");
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.None,
+            "Shift+V stays the navmesh action while a navmesh is being edited");
+
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        session.NavmeshEditor.EditMode.Should().BeFalse();
+        PressKey(session, ViewportKey.V, ViewportKey.LeftShift);
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.VertexPaint,
+            "outside navmesh editing Shift+V jumps to vertex paint");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_PlusMinus_AdjustLandscapeBrushRadiusAndHoldRepeats()
+    {
+        var session = NewNavSession();
+        session.LandscapeTool.Kind = LandscapeToolKind.Raise;
+        float start = session.LandscapeTool.Radius;
+
+        PressKey(session, ViewportKey.Minus);
+        session.LandscapeTool.Radius.Should().BeApproximately(start / 1.25f, 0.01f);
+        PressKey(session, ViewportKey.Plus);
+        session.LandscapeTool.Radius.Should().BeApproximately(start, 0.01f);
+        PressKey(session, ViewportKey.Plus, ViewportKey.LeftShift);
+        session.LandscapeTool.Radius.Should().BeApproximately(start * 1.25f, 0.01f,
+            "Shift is held for the + key on most layouts");
+
+        var sink = (IViewportInputSink)session;
+        sink.KeyDown(ViewportKey.Plus);
+        session.Update(0.016f, Width, Height);
+        float first = session.LandscapeTool.Radius;
+        first.Should().BeApproximately(start * 1.25f * 1.25f, 0.01f);
+        for (int i = 0; i < 40; i++) session.Update(0.016f, Width, Height);
+        session.LandscapeTool.Radius.Should().BeGreaterThan(first, "holding the key repeats the adjustment");
+        sink.KeyUp(ViewportKey.Plus);
+        session.Update(0.016f, Width, Height);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_LandscapeShortcuts_SelectTextureAndCycleHeightmapBrushes()
+    {
+        var session = NewNavSession();
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.None);
+
+        PressKey(session, ViewportKey.L, ViewportKey.LeftShift);
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.Paint, "Shift+L selects texture painting");
+
+        PressKey(session, ViewportKey.H, ViewportKey.LeftShift);
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.Raise, "Shift+H enters the heightmap tools");
+        foreach (var expected in new[]
+                 {
+                     LandscapeToolKind.Lower, LandscapeToolKind.Flatten,
+                     LandscapeToolKind.Drag, LandscapeToolKind.Smooth,
+                 })
+        {
+            PressKey(session, ViewportKey.H, ViewportKey.LeftShift);
+            session.LandscapeTool.Kind.Should().Be(expected);
+        }
+        PressKey(session, ViewportKey.H, ViewportKey.LeftShift);
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.Raise, "the heightmap cycle wraps");
+
+        PressKey(session, ViewportKey.V, ViewportKey.LeftShift);
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.VertexPaint, "Shift+V selects vertex painting");
+
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        session.NavmeshEditor.EditMode.Should().BeTrue();
+        PressKey(session, ViewportKey.H, ViewportKey.LeftShift);
+        session.Options.ShowNavmesh.Should().BeFalse("choosing a landscape brush exits navmesh editing");
+        session.NavmeshEditor.EditMode.Should().BeFalse();
+        session.LandscapeTool.Kind.Should().Be(LandscapeToolKind.Raise);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void NavmeshVisuals_UseCreationKitColoursAndBlendSelectionHalfway()
+    {
+        NavmeshVisuals.BaseTriangleColor(NavmeshTriangleFlags.None).Should().Be(NavmeshVisuals.NormalColor);
+        NavmeshVisuals.BaseTriangleColor(NavmeshTriangleFlags.Preferred).Should().Be(NavmeshVisuals.PreferredColor);
+        NavmeshVisuals.BaseTriangleColor(NavmeshTriangleFlags.Water).Should().Be(NavmeshVisuals.WaterColor);
+        NavmeshVisuals.BaseTriangleColor(NavmeshTriangleFlags.Water | NavmeshTriangleFlags.Preferred |
+            NavmeshTriangleFlags.Overlapping).Should().Be(NavmeshVisuals.OverlappingColor);
+
+        NavmeshVisuals.NormalColor.X.Should().BeGreaterThan(NavmeshVisuals.NormalColor.Y, "normal triangles are red");
+        NavmeshVisuals.PreferredColor.X.Should().BeGreaterThan(0.8f);
+        NavmeshVisuals.PreferredColor.Y.Should().BeGreaterThan(0.7f);
+        NavmeshVisuals.PreferredColor.Z.Should().BeLessThan(0.5f);
+        NavmeshVisuals.WaterColor.Z.Should().BeGreaterThan(NavmeshVisuals.WaterColor.X, "water stays blue");
+
+        var selected = NavmeshVisuals.TriangleColor(NavmeshTriangleFlags.Preferred, selected: true);
+        var baseColor = NavmeshVisuals.PreferredColor;
+        var orange = NavmeshVisuals.SelectionColor;
+        selected.X.Should().BeApproximately((baseColor.X + orange.X) * 0.5f, 1e-5f);
+        selected.Y.Should().BeApproximately((baseColor.Y + orange.Y) * 0.5f, 1e-5f);
+        selected.Z.Should().BeApproximately((baseColor.Z + orange.Z) * 0.5f, 1e-5f);
+        selected.Should().NotBe(baseColor);
+        selected.Should().NotBe(orange);
+    }
+
+    [Fact]
+    public void Session_NormalVertexDrag_FollowsCursorInWorldXYPlane()
+    {
+        var session = NewNavSession();
+        session.Camera.Target = OpenTK.Mathematics.Vector3.Zero;
+        session.Camera.Azimuth = 25f;
+        session.Camera.Elevation = 35f;
+        session.Camera.Distance = 400f;
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 5), new NVec3(80, -80, 5), new NVec3(0, 80, 5));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+
+        var sink = (IViewportInputSink)session;
+        var start = ScreenOf(session.Camera, state.Vertices[0]);
+        var endX = start.X + 140f;
+        var endY = start.Y - 70f;
+        var pressHit = PlaneHit(session.Camera, start.X, start.Y, state.Vertices[0].Z);
+        var endHit = PlaneHit(session.Camera, endX, endY, state.Vertices[0].Z);
+        var expected = state.Vertices[0] + (endHit - pressHit);
+
+        sink.PointerMove(start.X, start.Y);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(endX, endY);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        var moved = session.Navmesh.Find(Key)!.Vertices[0];
+        moved.X.Should().BeApproximately(expected.X, 1e-2f, "the vertex follows the cursor on X");
+        moved.Y.Should().BeApproximately(expected.Y, 1e-2f, "the vertex follows the cursor on Y");
+        moved.Z.Should().Be(state.Vertices[0].Z, "a normal drag stays in the world XY plane");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_DraggingTriangle_MovesAllItsVerticesInWorldXYPlane()
+    {
+        var session = NewNavSession();
+        session.Camera.Target = OpenTK.Mathematics.Vector3.Zero;
+        session.Camera.Azimuth = 25f;
+        session.Camera.Elevation = 35f;
+        session.Camera.Distance = 400f;
+        var state = LargeQuadState();
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+        var changed = new List<NavmeshChangedEvent>();
+        session.NavmeshEditor.Changed += e => changed.Add(e);
+
+        var sink = (IViewportInputSink)session;
+        var centre = ScreenOf(session.Camera, (state.Vertices[0] + state.Vertices[1] + state.Vertices[2]) / 3f);
+        var endX = centre.X + 120f;
+        var endY = centre.Y - 60f;
+        var pressHit = PlaneHit(session.Camera, centre.X, centre.Y, state.Vertices[0].Z);
+        var endHit = PlaneHit(session.Camera, endX, endY, state.Vertices[0].Z);
+        var delta = endHit - pressHit;
+
+        sink.PointerMove(centre.X, centre.Y);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        session.NavmeshEditor.SelectedTriangles.Should().BeEquivalentTo([0]);
+        sink.PointerMove(endX, endY);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+
+        changed.Should().ContainSingle("one drag commit covers the whole triangle");
+        var doc = session.Navmesh.Find(Key)!;
+        for (int i = 0; i < 3; i++)
+        {
+            doc.Vertices[i].X.Should().BeApproximately(state.Vertices[i].X + delta.X, 1e-2f);
+            doc.Vertices[i].Y.Should().BeApproximately(state.Vertices[i].Y + delta.Y, 1e-2f);
+            doc.Vertices[i].Z.Should().Be(state.Vertices[i].Z, "the drag stays in the world XY plane");
+        }
+        doc.Vertices[3].Should().Be(state.Vertices[3], "vertices outside the selected triangle do not move");
+        session.CanUndo.Should().Be(1);
+
+        session.Undo();
+        session.Navmesh.Find(Key)!.Vertices.Should().Equal(state.Vertices, "undo restores the whole triangle");
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_AxisConstraintChange_PreservesPositionAndContinuesAtNewZ()
+    {
+        var session = NewNavSession();
+        session.Camera.Target = OpenTK.Mathematics.Vector3.Zero;
+        session.Camera.Azimuth = 25f;
+        session.Camera.Elevation = 35f;
+        session.Camera.Distance = 400f;
+        var state = MakeFloorDocument(
+            new NVec3(-80, -80, 0), new NVec3(80, -80, 0), new NVec3(0, 80, 0));
+        session.Navmesh.Register(state);
+        PressKey(session, ViewportKey.E, ViewportKey.LeftControl);
+
+        var sink = (IViewportInputSink)session;
+        var start = ScreenOf(session.Camera, state.Vertices[0]);
+        var p1 = new TKV2(start.X + 60f, start.Y - 30f);
+        var p2 = new TKV2(p1.X + 10f, p1.Y - 120f);
+        var p3 = new TKV2(p2.X + 120f, p2.Y - 40f);
+
+        sink.PointerMove(start.X, start.Y);
+        session.Update(0.016f, Width, Height);
+        sink.ButtonDown(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        sink.PointerMove(p1.X, p1.Y);
+        session.Update(0.016f, Width, Height);
+        var afterPlane = session.Navmesh.Find(Key)!.Vertices[0];
+        afterPlane.Should().NotBe(state.Vertices[0]);
+
+        // Pressing Z mid-drag keeps the current XY and changes only Z.
+        sink.KeyDown(ViewportKey.Z);
+        sink.PointerMove(p2.X, p2.Y);
+        session.Update(0.016f, Width, Height);
+        var afterZ = session.Navmesh.Find(Key)!.Vertices[0];
+        afterZ.Z.Should().NotBe(afterPlane.Z);
+        afterZ.X.Should().BeApproximately(afterPlane.X, 1e-2f, "the Z constraint keeps X");
+        afterZ.Y.Should().BeApproximately(afterPlane.Y, 1e-2f, "the Z constraint keeps Y");
+
+        // Releasing Z keeps the vertex where it is instead of snapping back to the old XY/Z.
+        sink.KeyUp(ViewportKey.Z);
+        session.Update(0.016f, Width, Height);
+        session.Navmesh.Find(Key)!.Vertices[0].Should().Be(afterZ, "releasing the axis key keeps the current position");
+
+        // Free movement now follows the pointer on the XY plane at the new Z.
+        var p2Hit = PlaneHit(session.Camera, p2.X, p2.Y, afterZ.Z);
+        var p3Hit = PlaneHit(session.Camera, p3.X, p3.Y, afterZ.Z);
+        var expected = afterZ + (p3Hit - p2Hit);
+        sink.PointerMove(p3.X, p3.Y);
+        session.Update(0.016f, Width, Height);
+        var afterPlane2 = session.Navmesh.Find(Key)!.Vertices[0];
+        afterPlane2.X.Should().BeApproximately(expected.X, 1e-2f);
+        afterPlane2.Y.Should().BeApproximately(expected.Y, 1e-2f);
+        afterPlane2.Z.Should().Be(afterZ.Z, "XY movement stays on the plane at the current Z");
+
+        sink.ButtonUp(ViewportMouseButton.Left);
+        session.Update(0.016f, Width, Height);
+        session.Dispose();
+    }
+
+    [Fact]
+    public void Session_CtrlW_CyclesNavmeshDrawModeWithoutFlyingOrTogglingWater()
+    {
+        using var session = NewNavSession();
+        var targetBefore = session.Camera.Target;
+        var waterBefore = session.Options.ShowWater;
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.DepthTested);
+
+        PressKey(session, ViewportKey.W, ViewportKey.LeftControl);
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.AlwaysOnTop);
+        session.Options.ShowWater.Should().Be(waterBefore, "Ctrl+W does not toggle water");
+        session.Camera.Target.Should().Be(targetBefore, "Ctrl+W is consumed instead of flying forward");
+
+        PressKey(session, ViewportKey.W, ViewportKey.LeftControl);
+        session.Options.NavmeshDrawMode.Should().Be(NavmeshDrawMode.DepthTested);
+        session.Camera.Target.Should().Be(targetBefore);
+    }
+
+    private static NVec3 PlaneHit(OrbitCamera camera, float x, float y, float planeZ)
+    {
+        var ray = ViewportPicker.RayFromScreen(camera, x, y, Width, Height);
+        var origin = ReferencePlacement.ToWorldSpace(
+            new Vector3(ray.Origin.X, ray.Origin.Y, ray.Origin.Z));
+        var direction = ReferencePlacement.ToWorldSpace(
+            new Vector3(ray.Direction.X, ray.Direction.Y, ray.Direction.Z));
+        var t = (planeZ - origin.Z) / direction.Z;
+        return origin + direction * t;
+    }
+
+    private static NVec3 MeshPosition(NVec3 world) => new(world.X, world.Z, -world.Y);
+
+    private static NavmeshState LargeQuadState()
+    {
+        var doc = MakeDocument(
+            new NVec3(-100, -100, 0), new NVec3(100, -100, 0), new NVec3(100, 100, 0), new NVec3(-100, 100, 0));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 1, 2));
+        doc.MutableTriangles.Add(new NavmeshTriangleState(0, 2, 3));
+        NavmeshTopology.RecomputeEdgeLinks(doc);
+        NavmeshTopology.RecomputeOverlaps(doc);
+        return doc.Snapshot();
     }
 
     private static NavmeshState MakeFloorDocument(params NVec3[] vertices)

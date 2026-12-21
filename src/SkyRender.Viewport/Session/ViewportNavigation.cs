@@ -113,6 +113,10 @@ internal sealed class ViewportNavigation
     /// — the transform gizmo owns the drag. Look, wheel and fly keep working.</summary>
     public bool DragSuppressed { get; set; }
 
+    /// <summary>Navmesh edit mode binds Q to merge vertices, so plain Q must not also fly
+    /// down while editing.</summary>
+    public bool FlyDownSuppressed { get; set; }
+
     /// <summary>The orbit's anchor: the selection's pivot, set by the session when something
     /// is picked (and cleared when the selection is). Starting an orbit drag glides the
     /// orbit centre onto the anchor: over <see cref="AnchoredGlideSeconds"/> the eye slides
@@ -290,7 +294,7 @@ internal sealed class ViewportNavigation
         if (input.IsActive(ViewportAction.FlyRight, state)) move += right;
         if (input.IsActive(ViewportAction.FlyLeft, state)) move -= right;
         if (input.IsActive(ViewportAction.FlyUp, state)) move += TK.UnitY;
-        if (input.IsActive(ViewportAction.FlyDown, state)) move -= TK.UnitY;
+        if (!FlyDownSuppressed && input.IsActive(ViewportAction.FlyDown, state)) move -= TK.UnitY;
         if (move.LengthSquared < 1e-6f) return;
 
         var speed = FlySpeed * (Mode == NavigationMode.FirstPerson ? _flySpeedScale : 1f);

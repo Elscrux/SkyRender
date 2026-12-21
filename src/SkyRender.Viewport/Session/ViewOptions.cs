@@ -1,3 +1,5 @@
+using SkyRender.Viewport.Navmesh;
+
 namespace SkyRender.Viewport.Session;
 
 /// <summary>The grouped render settings a host toggles at runtime. Every option is a
@@ -49,10 +51,15 @@ public sealed record ViewOptions
     public bool ShowWater { get; init; } = true;
 
     /// <summary>Draw the loaded navmeshes as an editor overlay (triangles, edges, vertices)
-    /// and allow navmesh editing interactions. Default false — the game-accurate view. The
-    /// session's <see cref="ViewportAction.ToggleNavmesh"/> action flips it; entering navmesh
-    /// edit mode turns it on.</summary>
+    /// and edit them: showing the navmesh is the navmesh edit mode — the session keeps
+    /// <see cref="Navmesh.NavmeshEditor.EditMode"/> in step with this option. Default false
+    /// — the game-accurate view. The session's <see cref="ViewportAction.ToggleNavmesh"/>
+    /// action flips it.</summary>
     public bool ShowNavmesh { get; init; }
+
+    /// <summary>Whether the navmesh overlay respects scene depth (Normal) or draws over
+    /// everything (Always on top). Default <see cref="NavmeshDrawMode.DepthTested"/>.</summary>
+    public NavmeshDrawMode NavmeshDrawMode { get; init; } = NavmeshDrawMode.DepthTested;
 
     /// <summary>Draw the instanced grass (the cell's near-field grass meshes). Default true
     /// — the game-accurate view. The session's <see cref="ViewportAction.ToggleGrass"/>

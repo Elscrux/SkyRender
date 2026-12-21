@@ -12,6 +12,10 @@ public sealed class InputMap
 {
     private readonly Dictionary<ViewportAction, List<ViewportBinding>> _bindings = new();
 
+    /// <summary>Bumped on every binding change — what a host watches to refresh tutorial
+    /// text that names hotkeys after a rebind.</summary>
+    public int Revision { get; private set; }
+
     /// <summary>The cell demo's scheme: left-drag orbits, middle-drag pans, right-drag looks,
     /// the wheel zooms, W A S D Q E fly (Shift: fast), Home re-frames, Ctrl+Left-drag is the
     /// area-selection rectangle.</summary>
@@ -21,21 +25,33 @@ public sealed class InputMap
     {
         if (key == ViewportKey.None) return;
         ListFor(action).Add(new ViewportBinding(key, ViewportMouseButton.None, modifiers));
+        Revision++;
     }
 
     public void Bind(ViewportAction action, ViewportMouseButton button, ViewportModifiers modifiers = ViewportModifiers.None)
     {
         if (button == ViewportMouseButton.None) return;
         ListFor(action).Add(new ViewportBinding(ViewportKey.None, button, modifiers));
+        Revision++;
     }
 
-    public void Unbind(ViewportAction action, ViewportKey key, ViewportModifiers modifiers = ViewportModifiers.None) =>
+    public void Unbind(ViewportAction action, ViewportKey key, ViewportModifiers modifiers = ViewportModifiers.None)
+    {
         ListFor(action).RemoveAll(b => b.IsKey && b.Key == key && b.Modifiers == modifiers);
+        Revision++;
+    }
 
-    public void Unbind(ViewportAction action, ViewportMouseButton button, ViewportModifiers modifiers = ViewportModifiers.None) =>
+    public void Unbind(ViewportAction action, ViewportMouseButton button, ViewportModifiers modifiers = ViewportModifiers.None)
+    {
         ListFor(action).RemoveAll(b => b.IsButton && b.Button == button && b.Modifiers == modifiers);
+        Revision++;
+    }
 
-    public void Clear(ViewportAction action) => _bindings.Remove(action);
+    public void Clear(ViewportAction action)
+    {
+        _bindings.Remove(action);
+        Revision++;
+    }
 
     public IReadOnlyList<ViewportBinding> Bindings(ViewportAction action) =>
         _bindings.TryGetValue(action, out var list) ? list : [];
@@ -58,6 +74,7 @@ public sealed class InputMap
     public void LoadBindings(Stream source)
     {
         _bindings.Clear();
+        Revision++;
         foreach (var line in ReadLines(source))
         {
             var at = line.IndexOf('=');
@@ -240,22 +257,26 @@ public sealed record InputOptions
         map.Bind(ViewportAction.ToggleDisabledRefs, ViewportKey.N);
         // B: show or hide the room bounds (placed RoomMarker / PortalMarker boxes).
         map.Bind(ViewportAction.ToggleRoomBounds, ViewportKey.B);
-        // Shift+N / Ctrl+Shift+N: navmesh overlay and navmesh edit mode.
+        // Shift+N / Ctrl+E: navmesh show/edit mode (one mode); Ctrl+W: cycle navmesh draw
+        // mode. The Ctrl bindings win over plain-E fly-up and plain-W fly-forward.
         map.Bind(ViewportAction.ToggleNavmesh, ViewportKey.N, ViewportModifiers.Shift);
-        map.Bind(ViewportAction.ToggleNavmeshEdit, ViewportKey.N, ViewportModifiers.Control | ViewportModifiers.Shift);
+        map.Bind(ViewportAction.ToggleNavmesh, ViewportKey.E, ViewportModifiers.Control);
+        map.Bind(ViewportAction.CycleNavmeshDrawMode, ViewportKey.W, ViewportModifiers.Control);
         // Navmesh edit-mode operations (context-active while edit mode is on).
         map.Bind(ViewportAction.NavmeshSplitEdge, ViewportKey.X);
         map.Bind(ViewportAction.NavmeshCreateTriangle, ViewportKey.C);
         map.Bind(ViewportAction.NavmeshAddVertex, ViewportKey.V);
         map.Bind(ViewportAction.NavmeshRemoveVertex, ViewportKey.V, ViewportModifiers.Shift);
-        map.Bind(ViewportAction.NavmeshDuplicate, ViewportKey.D, ViewportModifiers.Control);
-        map.Bind(ViewportAction.NavmeshExtrude, ViewportKey.X, ViewportModifiers.Shift);
-        map.Bind(ViewportAction.NavmeshWeldVertices, ViewportKey.K);
+        map.Bind(ViewportAction.NavmeshMergeVertices, ViewportKey.Q);
+        map.Bind(ViewportAction.NavmeshCycleVertices, ViewportKey.Tab);
         map.Bind(ViewportAction.NavmeshTogglePreferred, ViewportKey.P);
         map.Bind(ViewportAction.NavmeshToggleWater, ViewportKey.U);
-        // Shift+G / Shift+W / L: grass, water and lighting render toggles.
-        map.Bind(ViewportAction.ToggleGrass, ViewportKey.G, ViewportModifiers.Shift);
-        map.Bind(ViewportAction.ToggleWater, ViewportKey.W, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.NavmeshAxisX, ViewportKey.X);
+        map.Bind(ViewportAction.NavmeshAxisY, ViewportKey.Y);
+        map.Bind(ViewportAction.NavmeshAxisZ, ViewportKey.Z);
+        // Ctrl+Shift+G / Ctrl+Shift+W / L: grass, water and lighting render toggles.
+        map.Bind(ViewportAction.ToggleGrass, ViewportKey.G, ViewportModifiers.Control | ViewportModifiers.Shift);
+        map.Bind(ViewportAction.ToggleWater, ViewportKey.W, ViewportModifiers.Control | ViewportModifiers.Shift);
         map.Bind(ViewportAction.ToggleLighting, ViewportKey.L);
         // G / R / T: the transform gizmo's move, rotate and scale modes.
         map.Bind(ViewportAction.TransformTranslate, ViewportKey.G);
@@ -269,11 +290,10 @@ public sealed record InputOptions
         map.Bind(ViewportAction.CopySelection, ViewportKey.C, ViewportModifiers.Control);
         map.Bind(ViewportAction.Paste, ViewportKey.V, ViewportModifiers.Control);
         map.Bind(ViewportAction.DuplicateSelection, ViewportKey.D, ViewportModifiers.Control);
-        // H / Ctrl+H / Shift+H / Delete / F / Ctrl+Z / Ctrl+Y: toggle the selection's hidden
-        // state, unhide everything, delete the selection, snap it to the ground, undo, redo.
+        // H / Ctrl+H / Delete / F / Ctrl+Z / Ctrl+Y: toggle the selection's hidden state,
+        // unhide everything, delete the selection, snap it to the ground, undo, redo.
         map.Bind(ViewportAction.ToggleSelectionHidden, ViewportKey.H);
         map.Bind(ViewportAction.UnhideAll, ViewportKey.H, ViewportModifiers.Control);
-        map.Bind(ViewportAction.UnhideAll, ViewportKey.H, ViewportModifiers.Shift);
         map.Bind(ViewportAction.DeleteSelection, ViewportKey.Delete);
         map.Bind(ViewportAction.SnapToGround, ViewportKey.F);
         map.Bind(ViewportAction.Undo, ViewportKey.Z, ViewportModifiers.Control);
@@ -281,6 +301,12 @@ public sealed record InputOptions
         // Minus / Plus: the landscape brush's radius, smaller and larger (hold to repeat).
         map.Bind(ViewportAction.LandscapeBrushSmaller, ViewportKey.Minus);
         map.Bind(ViewportAction.LandscapeBrushLarger, ViewportKey.Plus);
+        // Shift+V / Shift+L / Shift+H: jump to the vertex-colour and texture paint brushes,
+        // and cycle the heightmap sculpt brushes. Shift+V stays the navmesh free-vertex
+        // removal while a navmesh is being edited; the session gates the landscape one.
+        map.Bind(ViewportAction.LandscapeVertexPaint, ViewportKey.V, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.LandscapeTexturePaint, ViewportKey.L, ViewportModifiers.Shift);
+        map.Bind(ViewportAction.LandscapeCycleHeight, ViewportKey.H, ViewportModifiers.Shift);
         // Click-to-select shares the left button with orbit: the session commits a pick on
         // release only when the pointer stayed put, so drags stay navigation.
         map.Bind(ViewportAction.Select, ViewportMouseButton.Left);

@@ -134,10 +134,16 @@ public class ViewportSessionTests
         var state = new ViewportInputState();
         var map = InputMap.Defaults();
 
-        // W with Ctrl held: no Ctrl+W binding exists, so the unmodified binding still fires.
+        // W with Alt held: no Alt+W binding exists, so the unmodified binding is the fallback.
         state.KeyDown(ViewportKey.W);
-        state.KeyDown(ViewportKey.LeftControl);
+        state.KeyDown(ViewportKey.LeftAlt);
         map.IsActive(ViewportAction.FlyForward, state).Should().BeTrue();
+
+        // W with Ctrl held: the specific Ctrl+W binding takes over.
+        state.KeyUp(ViewportKey.LeftAlt);
+        state.KeyDown(ViewportKey.LeftControl);
+        map.IsActive(ViewportAction.CycleNavmeshDrawMode, state).Should().BeTrue();
+        map.IsActive(ViewportAction.FlyForward, state).Should().BeFalse();
 
         // A Shift-specific binding does not fire without Shift.
         state.KeyUp(ViewportKey.LeftControl);
