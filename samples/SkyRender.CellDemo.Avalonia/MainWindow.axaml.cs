@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using Mutagen.Bethesda.Plugins;
 using SkyRender.CellDemo;
 using SkyRender.Viewport.Host;
+using SkyRender.Viewport.Input;
 using SkyRender.Viewport.Landscape;
 using SkyRender.Viewport.Navmesh;
 using SkyRender.Viewport.Session;
@@ -33,12 +34,30 @@ public partial class MainWindow : Window
     private float _gridSnapStep = 256f;
     private bool _syncingGridSnap;
     private bool _navmeshShown;
-    private bool _navmeshEditing;
+    private InputMap? _hotkeyMap;
+    private int _hotkeyRevision = -1;
+    private bool _hotkeyRefreshPosted;
+    private NavmeshDrawMode _navmeshDrawMode = NavmeshDrawMode.DepthTested;
+    private bool _navmeshSelectVertices = true;
+    private bool _navmeshSelectEdges = true;
+    private bool _navmeshSelectTriangles = true;
     private bool _syncingNavmesh;
 
     public MainWindow()
     {
         InitializeComponent();
+        NavmeshShowIcon.Source = NavmeshToolbarIcons.Show;
+        NavmeshModeNormalIcon.Source = NavmeshToolbarIcons.Normal;
+        NavmeshModeOnTopIcon.Source = NavmeshToolbarIcons.AlwaysOnTop;
+        NavmeshVerticesIcon.Source = NavmeshToolbarIcons.Vertices;
+        NavmeshEdgesIcon.Source = NavmeshToolbarIcons.Edges;
+        NavmeshTrianglesIcon.Source = NavmeshToolbarIcons.Triangles;
+        NavmeshSplitIcon.Source = NavmeshToolbarIcons.Split;
+        NavmeshMergeIcon.Source = NavmeshToolbarIcons.Merge;
+        NavmeshDeleteIcon.Source = NavmeshToolbarIcons.Delete;
+        NavmeshPreferredIcon.Source = NavmeshToolbarIcons.Preferred;
+        NavmeshWaterIcon.Source = NavmeshToolbarIcons.Water;
+        NavmeshExportIcon.Source = NavmeshToolbarIcons.Export;
         _gridSnapEnabled = GridSnapBox.IsChecked == true;
         _gridSnapStep = (float)(GridStepBox.Value ?? 256m);
         _log.Attach(action => Dispatcher.UIThread.Post(action), line => Overlay.Text = line is { Length: > 160 } ? line[..160] : line);
@@ -216,12 +235,55 @@ public partial class MainWindow : Window
         });
         viewport.Overlay += text => Overlay.Text = text;
         viewport.TeleportActivated += NavigateToTeleport;
-        viewport.SessionReady += session => Dispatcher.UIThread.Post(() =>
-        {
-            KeybindGuide.Text = string.Join('\n', session.Keybinds().Select(r => $"{r.Action}: {r.Keys}"));
-            WireHost(session);
-        });
+        viewport.SessionReady += session => Dispatcher.UIThread.Post(() => WireHost(session));
         ViewportHost.Children.Add(viewport);
+    }
+
+    /// <summary>Builds every hotkey-bearing tutorial text, tooltip and the keybind guide
+    /// from the session's live input map, so rebinding an action updates them all.</summary>
+    private void RefreshHotkeyTexts(ViewportSession session)
+    {
+        _hotkeyMap = session.Input;
+        _hotkeyRevision = session.Input.Revision;
+        string Keys(ViewportAction action) => ViewportKeyNames.ActionKeys(session.Input, action);
+
+        ToolTip.SetTip(NavmeshShowBox,
+            $"Show and edit the navmesh overlay ({Keys(ViewportAction.ToggleNavmesh)})");
+        ToolTip.SetTip(NavmeshSplitButton,
+            $"Split the selected/hovered edge ({Keys(ViewportAction.NavmeshSplitEdge)})");
+        ToolTip.SetTip(NavmeshMergeButton,
+            $"Merge selected vertices onto the first-selected vertex ({Keys(ViewportAction.NavmeshMergeVertices)})");
+        ToolTip.SetTip(NavmeshDeleteButton,
+            $"Delete the selected triangles ({Keys(ViewportAction.DeleteSelection)})");
+        ToolTip.SetTip(NavmeshPreferredButton,
+            $"Toggle Preferred on the selected triangles ({Keys(ViewportAction.NavmeshTogglePreferred)})");
+        ToolTip.SetTip(NavmeshWaterButton,
+            $"Toggle Water on the selected triangles ({Keys(ViewportAction.NavmeshToggleWater)})");
+
+        NavmeshHint.Text =
+            $"{Keys(ViewportAction.ToggleNavmesh)} navmesh · " +
+            $"{Keys(ViewportAction.CycleNavmeshDrawMode)} mode · " +
+            $"{Keys(ViewportAction.Select)} / {Keys(ViewportAction.SelectArea)} select · " +
+            $"{Keys(ViewportAction.NavmeshCycleVertices)} cycle vertices · " +
+            $"drag with {Keys(ViewportAction.NavmeshAxisX)}/{Keys(ViewportAction.NavmeshAxisY)}/{Keys(ViewportAction.NavmeshAxisZ)} axis lock · " +
+            $"{Keys(ViewportAction.SnapToGround)} snap selected vertices / select connected triangles · " +
+            $"{Keys(ViewportAction.NavmeshAddVertex)} add vertex · " +
+            $"{Keys(ViewportAction.NavmeshMergeVertices)} merge · " +
+            $"{Keys(ViewportAction.NavmeshSplitEdge)} split · " +
+            $"{Keys(ViewportAction.NavmeshTogglePreferred)} preferred · " +
+            $"{Keys(ViewportAction.NavmeshToggleWater)} water";
+
+        string flyKeys = string.Join(" ", new[]
+        {
+            ViewportAction.FlyForward, ViewportAction.FlyLeft, ViewportAction.FlyBackward,
+            ViewportAction.FlyRight, ViewportAction.FlyDown, ViewportAction.FlyUp,
+        }.Select(Keys));
+        NavigationHint.Text =
+            $"{Keys(ViewportAction.Orbit)} orbits; {Keys(ViewportAction.Look)} looks; " +
+            $"{Keys(ViewportAction.Pan)} pans; wheel zooms. Click the view and use {flyKeys} to fly, " +
+            $"{Keys(ViewportAction.FlyFast)} to move faster, {Keys(ViewportAction.Reframe)} to reset.";
+
+        KeybindGuide.Text = string.Join('\n', session.Keybinds().Select(r => $"{r.Action}: {r.Keys}"));
     }
 
     private System.Numerics.Vector3? _pendingFocus;
@@ -245,6 +307,7 @@ public partial class MainWindow : Window
     private void WireHost(ViewportSession session)
     {
         _viewportSession = session;
+        RefreshHotkeyTexts(session);
         _stateCache.Clear();
         _selection.Clear();
         EventLog.Items.Clear();
@@ -280,9 +343,23 @@ public partial class MainWindow : Window
             LogEvent($"navmesh {(e.Source == ChangeSource.ViewportEdit ? "edit" : "external")}: {e.Navmesh} " +
                      $"({e.State.Vertices.Count} vert(s), {e.State.Triangles.Count} tri(s))");
         _navmeshShown = session.Options.ShowNavmesh;
-        _navmeshEditing = session.NavmeshEditor.EditMode;
-        NavmeshShowBox.IsChecked = _navmeshShown;
-        NavmeshEditBox.IsChecked = _navmeshEditing;
+        _navmeshDrawMode = session.Options.NavmeshDrawMode;
+        _navmeshSelectVertices = session.NavmeshEditor.SelectVertices;
+        _navmeshSelectEdges = session.NavmeshEditor.SelectEdges;
+        _navmeshSelectTriangles = session.NavmeshEditor.SelectTriangles;
+        _syncingNavmesh = true;
+        try
+        {
+            NavmeshShowBox.IsChecked = _navmeshShown;
+            NavmeshModeBox.SelectedIndex = _navmeshDrawMode == NavmeshDrawMode.AlwaysOnTop ? 1 : 0;
+            NavmeshVerticesBox.IsChecked = _navmeshSelectVertices;
+            NavmeshEdgesBox.IsChecked = _navmeshSelectEdges;
+            NavmeshTrianglesBox.IsChecked = _navmeshSelectTriangles;
+        }
+        finally
+        {
+            _syncingNavmesh = false;
+        }
 
         // The landscape toolbar mirrors the session's live brush and settings: the GL
         // thread samples the Flatten height at a stroke's start and moves the brush
@@ -292,27 +369,51 @@ public partial class MainWindow : Window
         _landscapeToolbar.Sync(lastState);
         session.Updated += _ =>
         {
+            // A host rebind bumps the map's revision (or swaps the map): refresh every
+            // tutorial text/tooltip and the keybind guide on the UI thread.
+            if ((!ReferenceEquals(session.Input, _hotkeyMap) || session.Input.Revision != _hotkeyRevision) &&
+                !_hotkeyRefreshPosted)
+            {
+                _hotkeyRefreshPosted = true;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _hotkeyRefreshPosted = false;
+                    RefreshHotkeyTexts(session);
+                });
+            }
             var state = LandscapeToolbarStateOf(session.LandscapeTool);
             if (state != lastState)
             {
                 lastState = state;
                 Dispatcher.UIThread.Post(() => _landscapeToolbar.Sync(state));
             }
-            // Navmesh display/edit mode can also be toggled by hotkeys inside the session:
-            // mirror them back into the toolbar boxes.
+            // Navmesh show/edit mode and selection filters can also change inside the
+            // session: mirror them back into the toolbar controls.
             bool navShow = session.Options.ShowNavmesh;
-            bool navEdit = session.NavmeshEditor.EditMode;
-            if (navShow != _navmeshShown || navEdit != _navmeshEditing)
+            var navMode = session.Options.NavmeshDrawMode;
+            bool navVertices = session.NavmeshEditor.SelectVertices;
+            bool navEdges = session.NavmeshEditor.SelectEdges;
+            bool navTriangles = session.NavmeshEditor.SelectTriangles;
+            if (navShow != _navmeshShown ||
+                navMode != _navmeshDrawMode ||
+                navVertices != _navmeshSelectVertices || navEdges != _navmeshSelectEdges ||
+                navTriangles != _navmeshSelectTriangles)
             {
                 _navmeshShown = navShow;
-                _navmeshEditing = navEdit;
+                _navmeshDrawMode = navMode;
+                _navmeshSelectVertices = navVertices;
+                _navmeshSelectEdges = navEdges;
+                _navmeshSelectTriangles = navTriangles;
                 Dispatcher.UIThread.Post(() =>
                 {
                     _syncingNavmesh = true;
                     try
                     {
                         NavmeshShowBox.IsChecked = navShow;
-                        NavmeshEditBox.IsChecked = navEdit;
+                        NavmeshModeBox.SelectedIndex = navMode == NavmeshDrawMode.AlwaysOnTop ? 1 : 0;
+                        NavmeshVerticesBox.IsChecked = navVertices;
+                        NavmeshEdgesBox.IsChecked = navEdges;
+                        NavmeshTrianglesBox.IsChecked = navTriangles;
                     }
                     finally
                     {
@@ -469,15 +570,35 @@ public partial class MainWindow : Window
         session.Post(_ =>
         {
             session.ApplyView(options => options with { ShowNavmesh = show });
-            if (!show && session.NavmeshEditor.EditMode) session.NavmeshEditor.EditMode = false;
+            session.NavmeshEditor.EditMode = show;
         });
     }
 
-    private void NavmeshEdit_Changed(object? sender, RoutedEventArgs e)
+    private void NavmeshMode_Changed(object? sender, SelectionChangedEventArgs e)
     {
         if (_syncingNavmesh || _viewportSession is not { } session) return;
-        bool edit = NavmeshEditBox.IsChecked == true;
-        session.Post(_ => session.NavmeshEditor.EditMode = edit);
+        var mode = NavmeshModeBox.SelectedIndex == 1
+            ? NavmeshDrawMode.AlwaysOnTop
+            : NavmeshDrawMode.DepthTested;
+        _navmeshDrawMode = mode;
+        session.Post(_ => session.ApplyView(options => options with { NavmeshDrawMode = mode }));
+    }
+
+    private void NavmeshSelection_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (_syncingNavmesh || _viewportSession is not { } session) return;
+        bool vertices = NavmeshVerticesBox.IsChecked == true;
+        bool edges = NavmeshEdgesBox.IsChecked == true;
+        bool triangles = NavmeshTrianglesBox.IsChecked == true;
+        _navmeshSelectVertices = vertices;
+        _navmeshSelectEdges = edges;
+        _navmeshSelectTriangles = triangles;
+        session.Post(_ =>
+        {
+            session.NavmeshEditor.SelectVertices = vertices;
+            session.NavmeshEditor.SelectEdges = edges;
+            session.NavmeshEditor.SelectTriangles = triangles;
+        });
     }
 
     private void NavmeshEdit(Action<NavmeshEditor> action)
@@ -487,8 +608,7 @@ public partial class MainWindow : Window
     }
 
     private void NavmeshSplit_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.SplitEdgeAtCursor());
-    private void NavmeshExtrude_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.ExtrudeSelectedEdge());
-    private void NavmeshDuplicate_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.DuplicateSelectedTriangles());
+    private void NavmeshMerge_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.MergeSelectedVertices());
     private void NavmeshDelete_Click(object? sender, RoutedEventArgs e) => NavmeshEdit(editor => editor.DeleteSelectedTriangles());
     private void NavmeshPreferred_Click(object? sender, RoutedEventArgs e) =>
         NavmeshEdit(editor => editor.ToggleSelectedFlag(NavmeshTriangleFlags.Preferred));
