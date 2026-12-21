@@ -84,6 +84,17 @@ public static class AvaloniaViewportInput
         Key.F12 => ViewportKey.F12,
         Key.OemPlus => ViewportKey.Plus,
         Key.OemMinus => ViewportKey.Minus,
+        Key.Add => ViewportKey.Plus,
+        Key.Subtract => ViewportKey.Minus,
+        _ => ViewportKey.None,
+    };
+
+    /// <summary>Layout-independent fallback for the +/- keys (main row and numpad) when
+    /// the produced key could not be named by <see cref="Map(Key)"/>.</summary>
+    public static ViewportKey Map(PhysicalKey key) => key switch
+    {
+        PhysicalKey.Equal or PhysicalKey.NumPadAdd or PhysicalKey.NumPadEqual => ViewportKey.Plus,
+        PhysicalKey.Minus or PhysicalKey.NumPadSubtract => ViewportKey.Minus,
         _ => ViewportKey.None,
     };
 

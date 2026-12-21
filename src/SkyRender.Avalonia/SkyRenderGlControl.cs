@@ -149,7 +149,7 @@ public abstract class SkyRenderGlControl : OpenGlControlBase, ICustomHitTest
     {
         if (InputSink is { } sink)
         {
-            sink.KeyDown(AvaloniaViewportInput.Map(e.Key));
+            sink.KeyDown(MapKey(e));
             e.Handled = true;
         }
         else base.OnKeyDown(e);
@@ -159,10 +159,16 @@ public abstract class SkyRenderGlControl : OpenGlControlBase, ICustomHitTest
     {
         if (InputSink is { } sink)
         {
-            sink.KeyUp(AvaloniaViewportInput.Map(e.Key));
+            sink.KeyUp(MapKey(e));
             e.Handled = true;
         }
         else base.OnKeyUp(e);
+    }
+
+    private static ViewportKey MapKey(KeyEventArgs e)
+    {
+        var key = AvaloniaViewportInput.Map(e.Key);
+        return key != ViewportKey.None ? key : AvaloniaViewportInput.Map(e.PhysicalKey);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
